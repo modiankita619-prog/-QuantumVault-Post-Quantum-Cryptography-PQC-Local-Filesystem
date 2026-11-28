@@ -21,6 +21,8 @@
 #define QV_KEY_ALGORITHM "ML-KEM-768"
 #define QV_PRIVATE_KEY_FILE "private.pem"
 #define QV_PUBLIC_KEY_FILE "public.pem"
+#define QV_MLDSA_PRIVATE_KEY_FILE "mldsa_private.pem"
+#define QV_MLDSA_PUBLIC_KEY_FILE "mldsa_public.pem"
 #define QV_KEY_LEN 32
 #define QV_NONCE_LEN 12
 #define QV_TAG_LEN 16
@@ -448,4 +450,183 @@ cleanup:
 void qv_free_buffer(uint8_t *buffer, size_t buffer_len) {
     if (buffer)
         OPENSSL_clear_free(buffer, buffer_len);
+}
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/crypto.h>
+
+int qv_generate_signing_keypair(const char *key_directory)
+{
+    char private_path[4096], public_path[4096];
+    FILE *priv = NULL, *pub = NULL;
+    EVP_PKEY_CTX *ctx = NULL;
+    EVP_PKEY *key = NULL;
+    int result = 0;
+    int private_created = 0;
+    int public_created = 0;
+
+    if (!key_directory ||
+        snprintf(private_path, sizeof(private_path), "%s/mldsa_private.pem", key_directory) >= (int)sizeof(private_path) ||
+        snprintf(public_path, sizeof(public_path), "%s/mldsa_public.pem", key_directory) >= (int)sizeof(public_path))
+        return 0;
+
+    priv = fopen(private_path, "rb");
+    pub = fopen(public_path, "rb");
+
+    if (priv && pub) {
+        key = PEM_read_PrivateKey(priv, NULL, NULL, NULL);
+        if (key && EVP_PKEY_is_a(key, "ML-DSA-65"))
+            result = 1;
+        EVP_PKEY_free(key);
+        if (priv) fclose(priv);
+        if (pub) fclose(pub);
+        return result;
+    }
+
+    if (priv) fclose(priv);
+    if (pub) fclose(pub);
+
+    if (access(private_path, F_OK) == 0 || access(public_path, F_OK) == 0)
+        return 0;
+
+    ctx = EVP_PKEY_CTX_new_from_name(NULL, "ML-DSA-65", NULL);
+    if (!ctx || EVP_PKEY_keygen_init(ctx) <= 0 ||
+        EVP_PKEY_generate(ctx, &key) <= 0)
+        goto cleanup;
+
+    priv = fopen(private_path, "wx");
+    if (!priv)
+        goto cleanup;
+    private_created = 1;
+
+    if (PEM_write_PrivateKey(priv, key, NULL, NULL, 0, NULL, NULL) != 1 ||
+        fflush(priv) != 0)
+        goto cleanup;
+    fclose(priv);
+    priv = NULL;
+    chmod(private_path, 0600);
+
+    pub = fopen(public_path, "wx");
+    if (!pub)
+        goto cleanup;
+    public_created = 1;
+
+    if (PEM_write_PUBKEY(pub, key) != 1 || fflush(pub) != 0)
+        goto cleanup;
+    fclose(pub);
+    pub = NULL;
+    chmod(public_path, 0600);
+
+    result = 1;
+
+cleanup:
+    if (priv) fclose(priv);
+    if (pub) fclose(pub);
+    if (!result) {
+        if (private_created)
+            unlink(private_path);
+        if (public_created)
+            unlink(public_path);
+    }
+    EVP_PKEY_free(key);
+    EVP_PKEY_CTX_free(ctx);
+    return result;
+}
+
+int qv_sign_data(const char *key_directory,
+                 const unsigned char *data, size_t data_len,
+                 unsigned char **signature, size_t *signature_len)
+{
+    char path[4096];
+    FILE *file = NULL;
+    EVP_PKEY *key = NULL;
+    EVP_MD_CTX *ctx = NULL;
+    unsigned char *buffer = NULL;
+    size_t length = 0;
+    int result = 0;
+
+    if (!key_directory || !signature || !signature_len ||
+        (!data && data_len != 0))
+        return 0;
+
+    *signature = NULL;
+    *signature_len = 0;
+
+    if (snprintf(path, sizeof(path), "%s/mldsa_private.pem", key_directory) >= (int)sizeof(path))
+        return 0;
+
+    file = fopen(path, "rb");
+    if (!file) goto cleanup;
+
+    key = PEM_read_PrivateKey(file, NULL, NULL, NULL);
+    if (!key || !EVP_PKEY_is_a(key, "ML-DSA-65")) goto cleanup;
+
+    ctx = EVP_MD_CTX_new();
+    if (!ctx || EVP_DigestSignInit_ex(ctx, NULL, NULL, NULL, NULL, key, NULL) <= 0)
+        goto cleanup;
+
+    if (EVP_DigestSign(ctx, NULL, &length, data ? data : (const unsigned char *)"", data_len) <= 0)
+        goto cleanup;
+
+    buffer = OPENSSL_malloc(length);
+    if (!buffer) goto cleanup;
+
+    if (EVP_DigestSign(ctx, buffer, &length, data ? data : (const unsigned char *)"", data_len) <= 0)
+        goto cleanup;
+
+    *signature = buffer;
+    *signature_len = length;
+    buffer = NULL;
+    result = 1;
+
+cleanup:
+    if (buffer) OPENSSL_clear_free(buffer, length);
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(key);
+    if (file) fclose(file);
+    return result;
+}
+
+int qv_verify_signature(const char *key_directory,
+                        const unsigned char *data, size_t data_len,
+                        const unsigned char *signature, size_t signature_len)
+{
+    char path[4096];
+    FILE *file = NULL;
+    EVP_PKEY *key = NULL;
+    EVP_MD_CTX *ctx = NULL;
+    int result = 0;
+
+    if (!key_directory || (!data && data_len != 0) ||
+        !signature || signature_len == 0)
+        return 0;
+
+    if (snprintf(path, sizeof(path), "%s/mldsa_public.pem", key_directory) >= (int)sizeof(path))
+        return 0;
+
+    file = fopen(path, "rb");
+    if (!file) goto cleanup;
+
+    key = PEM_read_PUBKEY(file, NULL, NULL, NULL);
+    if (!key || !EVP_PKEY_is_a(key, "ML-DSA-65")) goto cleanup;
+
+    ctx = EVP_MD_CTX_new();
+    if (!ctx || EVP_DigestVerifyInit_ex(ctx, NULL, NULL, NULL, NULL, key, NULL) <= 0)
+        goto cleanup;
+
+    result = EVP_DigestVerify(ctx, signature, signature_len,
+                              data ? data : (const unsigned char *)"", data_len) == 1;
+
+cleanup:
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(key);
+    if (file) fclose(file);
+    return result;
 }
