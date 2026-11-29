@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "quantumvault_crypto.h"
 
@@ -9,6 +10,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/mman.h>
 
 #include <openssl/evp.h>
 #include <openssl/pem.h>
@@ -27,6 +29,47 @@
 #define QV_NONCE_LEN 12
 #define QV_TAG_LEN 16
 #define QV_SALT_LEN 32
+
+
+/* Allocate dedicated, page-aligned memory for sensitive data. */
+static void *qv_secure_alloc(size_t size, size_t *mapping_len) {
+    long page_size = sysconf(_SC_PAGESIZE);
+    size_t length;
+    void *memory;
+
+    if (!mapping_len || size == 0 || page_size <= 0)
+        return NULL;
+
+    if (size > SIZE_MAX - ((size_t)page_size - 1))
+        return NULL;
+
+    length = ((size + (size_t)page_size - 1) / (size_t)page_size)
+             * (size_t)page_size;
+
+    memory = mmap(NULL, length, PROT_READ | PROT_WRITE,
+                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+    if (memory == MAP_FAILED)
+        return NULL;
+
+    if (mlock(memory, length) != 0) {
+        munmap(memory, length);
+        return NULL;
+    }
+
+    *mapping_len = length;
+    return memory;
+}
+
+/* Wipe sensitive data before unlocking and releasing its pages. */
+static void qv_secure_free(void *memory, size_t mapping_len) {
+    if (!memory || mapping_len == 0)
+        return;
+
+    explicit_bzero(memory, mapping_len);
+    munlock(memory, mapping_len);
+    munmap(memory, mapping_len);
+}
 
 int qv_generate_keypair(const char *key_directory) {
     EVP_PKEY_CTX *ctx = NULL;
@@ -189,7 +232,8 @@ int qv_encrypt_file(
 
     unsigned char *kem_ciphertext = NULL;
     unsigned char *shared_secret = NULL;
-    unsigned char aes_key[QV_KEY_LEN] = {0};
+    unsigned char *aes_key = NULL;
+    size_t aes_mapping_len = 0;
 
     unsigned char salt[QV_SALT_LEN];
     unsigned char nonce[QV_NONCE_LEN];
@@ -197,6 +241,7 @@ int qv_encrypt_file(
 
     size_t kem_len = 0;
     size_t secret_len = 0;
+    size_t shared_secret_mapping_len = 0;
     size_t total_len = 0;
     size_t header_len = 51;
 
@@ -214,6 +259,10 @@ int qv_encrypt_file(
 
     *encrypted = NULL;
     *encrypted_len = 0;
+
+    aes_key = qv_secure_alloc(QV_KEY_LEN, &aes_mapping_len);
+    if (!aes_key)
+        goto cleanup;
 
     path_len = snprintf(public_path, sizeof(public_path),
                         "%s/%s", key_directory, QV_PUBLIC_KEY_FILE);
@@ -240,7 +289,7 @@ int qv_encrypt_file(
         goto cleanup;
 
     kem_ciphertext = OPENSSL_malloc(kem_len);
-    shared_secret = OPENSSL_malloc(secret_len);
+    shared_secret = qv_secure_alloc(secret_len, &shared_secret_mapping_len);
     if (!kem_ciphertext || !shared_secret ||
         EVP_PKEY_encapsulate(kem_ctx, kem_ciphertext, &kem_len,
                              shared_secret, &secret_len) <= 0)
@@ -303,9 +352,8 @@ cleanup:
     if (key_file)
         fclose(key_file);
 
-    OPENSSL_cleanse(aes_key, sizeof(aes_key));
-    OPENSSL_cleanse(shared_secret, secret_len);
-    OPENSSL_clear_free(shared_secret, secret_len);
+    qv_secure_free(aes_key, aes_mapping_len);
+    qv_secure_free(shared_secret, shared_secret_mapping_len);
     OPENSSL_clear_free(kem_ciphertext, kem_len);
     OPENSSL_clear_free(output, total_len);
 
@@ -329,12 +377,14 @@ int qv_decrypt_file(
     FILE *key_file = NULL;
 
     unsigned char *shared_secret = NULL;
-    unsigned char aes_key[QV_KEY_LEN] = {0};
+    unsigned char *aes_key = NULL;
+    size_t aes_mapping_len = 0;
     unsigned char *output = NULL;
 
     size_t header_len = 51;
     size_t kem_len = 0;
     size_t secret_len = 0;
+    size_t shared_secret_mapping_len = 0;
     size_t ciphertext_len = 0;
     size_t output_len = 0;
 
@@ -352,6 +402,10 @@ int qv_decrypt_file(
 
     *plaintext = NULL;
     *plaintext_len = 0;
+
+    aes_key = qv_secure_alloc(QV_KEY_LEN, &aes_mapping_len);
+    if (!aes_key)
+        goto cleanup;
 
     if (memcmp(encrypted, "QVLT", 4) != 0 || encrypted[4] != 1)
         goto cleanup;
@@ -387,7 +441,7 @@ int qv_decrypt_file(
                              encrypted + header_len, kem_len) <= 0)
         goto cleanup;
 
-    shared_secret = OPENSSL_malloc(secret_len);
+    shared_secret = qv_secure_alloc(secret_len, &shared_secret_mapping_len);
     if (!shared_secret ||
         EVP_PKEY_decapsulate(kem_ctx, shared_secret, &secret_len,
                              encrypted + header_len, kem_len) <= 0)
@@ -436,8 +490,8 @@ cleanup:
     if (key_file)
         fclose(key_file);
 
-    OPENSSL_cleanse(aes_key, sizeof(aes_key));
-    OPENSSL_clear_free(shared_secret, secret_len);
+    qv_secure_free(aes_key, aes_mapping_len);
+    qv_secure_free(shared_secret, shared_secret_mapping_len);
     OPENSSL_clear_free(output, output_len);
 
     EVP_CIPHER_CTX_free(cipher_ctx);
@@ -451,7 +505,6 @@ void qv_free_buffer(uint8_t *buffer, size_t buffer_len) {
     if (buffer)
         OPENSSL_clear_free(buffer, buffer_len);
 }
-#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
