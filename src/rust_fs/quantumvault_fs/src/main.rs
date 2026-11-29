@@ -7,6 +7,7 @@ use fuser::{
 };
 use std::{
     ffi::OsStr,
+    os::unix::fs::PermissionsExt,
     sync::Mutex,
     time::{Duration, UNIX_EPOCH},
 };
@@ -287,7 +288,60 @@ fn file_attr(size: u64) -> FileAttr {
     }
 }
 
+fn run_cli() -> Result<bool, String> {
+    let mut args = std::env::args_os().skip(1);
+    let Some(command) = args.next() else {
+        return Ok(false);
+    };
+
+    let command = command.to_string_lossy().to_string();
+    if command != "init" && command != "keygen" {
+        return Ok(false);
+    }
+
+    let directory = args.next()
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| format!("Usage: quantumvault_fs {} <vault-directory>", command))?;
+
+    if args.next().is_some() {
+        return Err("Too many arguments".to_string());
+    }
+
+    let keys = directory.join("keys");
+    let data = directory.join("data");
+
+    std::fs::create_dir_all(&keys).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+
+    if command == "init" {
+        println!("QuantumVault directories initialized at {}", directory.display());
+        return Ok(true);
+    }
+
+    ffi::generate_keypair(&keys)?;
+    ffi::generate_signing_keypair(&keys)?;
+    println!("ML-KEM-768 key pair generated.");
+    println!("ML-DSA key pair generated.");
+    println!("QuantumVault key generation completed.");
+    Ok(true)
+}
+
 fn main() {
+    match run_cli() {
+        Ok(true) => return,
+        Ok(false) => {},
+        Err(error) => {
+            eprintln!("QuantumVault CLI error: {error}");
+            std::process::exit(1);
+        }
+    }
+
     let mountpoint = std::env::args_os()
         .nth(1)
         .expect("Usage: quantumvault_fs <mountpoint>");
