@@ -11,6 +11,7 @@ use std::{
     sync::Mutex,
     time::{Duration, UNIX_EPOCH},
 };
+use zeroize::Zeroizing;
 
 const TTL: Duration = Duration::from_secs(1);
 const ROOT: u64 = 1;
@@ -22,8 +23,8 @@ struct QuantumVaultFS {
 }
 
 impl QuantumVaultFS {
-    fn new() -> Result<Self, String> {
-        let storage = storage::EncryptedStorage::new()?;
+    fn new(base: std::path::PathBuf, password: Vec<u8>) -> Result<Self, String> {
+        let storage = storage::EncryptedStorage::new(base, password)?;
         let content = storage.load()?;
 
         Ok(Self {
@@ -288,6 +289,30 @@ fn file_attr(size: u64) -> FileAttr {
     }
 }
 
+fn prompt_vault_password(confirm: bool) -> Result<Zeroizing<Vec<u8>>, String> {
+    let first = Zeroizing::new(
+        rpassword::prompt_password("Enter vault password: ")
+            .map_err(|e| e.to_string())?
+    );
+
+    if first.is_empty() {
+        return Err("Password cannot be empty".to_string());
+    }
+
+    if confirm {
+        let second = Zeroizing::new(
+            rpassword::prompt_password("Confirm vault password: ")
+                .map_err(|e| e.to_string())?
+        );
+
+        if *first != *second {
+            return Err("Passwords do not match".to_string());
+        }
+    }
+
+    Ok(Zeroizing::new(first.as_bytes().to_vec()))
+}
+
 fn run_cli() -> Result<bool, String> {
     let mut args = std::env::args_os().skip(1);
     let Some(command) = args.next() else {
@@ -324,8 +349,18 @@ fn run_cli() -> Result<bool, String> {
         return Ok(true);
     }
 
-    ffi::generate_keypair(&keys)?;
-    ffi::generate_signing_keypair(&keys)?;
+    if keys.join("private.pem").exists()
+        || keys.join("mldsa_private.pem").exists()
+        || keys.join("public.pem").exists()
+        || keys.join("mldsa_public.pem").exists()
+    {
+        return Err("Key files already exist. Refusing to overwrite them.".to_string());
+    }
+
+    let password = prompt_vault_password(true)?;
+    ffi::generate_keypair(&keys, password.as_slice())?;
+    ffi::generate_signing_keypair(&keys, password.as_slice())?;
+
     println!("ML-KEM-768 key pair generated.");
     println!("ML-DSA key pair generated.");
     println!("QuantumVault key generation completed.");
@@ -342,17 +377,47 @@ fn main() {
         }
     }
 
-    let mountpoint = std::env::args_os()
-        .nth(1)
-        .expect("Usage: quantumvault_fs <mountpoint>");
+    let mut args = std::env::args_os().skip(1);
+    let command = args.next().expect("Usage: quantumvault_fs mount <vault-directory> <mountpoint>");
+
+    if command != "mount" {
+        eprintln!("Usage: quantumvault_fs mount <vault-directory> <mountpoint>");
+        std::process::exit(1);
+    }
+
+    let directory = args.next()
+        .map(std::path::PathBuf::from)
+        .expect("Missing vault directory");
+    let mountpoint = args.next().expect("Missing mountpoint");
+
+    if args.next().is_some() {
+        eprintln!("Too many arguments");
+        std::process::exit(1);
+    }
+
+    let password = match prompt_vault_password(false) {
+        Ok(password) => password,
+        Err(error) => {
+            eprintln!("QuantumVault password error: {error}");
+            std::process::exit(1);
+        }
+    };
 
     let mut config = Config::default();
     config
         .mount_options
         .extend([MountOption::FSName("quantumvault".to_string())]);
 
-    let filesystem =
-        QuantumVaultFS::new().expect("Failed to initialize encrypted QuantumVault storage");
+    let filesystem = match QuantumVaultFS::new(directory, password.to_vec()) {
+        Ok(filesystem) => filesystem,
+        Err(error) => {
+            eprintln!("Failed to initialize QuantumVault filesystem: {error}");
+            std::process::exit(1);
+        }
+    };
 
-    fuser::mount(filesystem, mountpoint, &config).expect("Failed to mount QuantumVault filesystem");
+    if let Err(error) = fuser::mount(filesystem, mountpoint, &config) {
+        eprintln!("Failed to mount QuantumVault filesystem: {error}");
+        std::process::exit(1);
+    }
 }

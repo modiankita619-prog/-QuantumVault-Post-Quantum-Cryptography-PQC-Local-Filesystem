@@ -1,5 +1,6 @@
 use crate::ffi;
 use std::os::unix::fs::OpenOptionsExt;
+use zeroize::Zeroizing;
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -12,16 +13,15 @@ const HEADER_LEN: usize = 8;
 pub struct EncryptedStorage {
     data_path: PathBuf,
     key_path: PathBuf,
+    password: Zeroizing<Vec<u8>>,
 }
 
 impl EncryptedStorage {
-    pub fn new() -> Result<Self, String> {
-        let home = PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?);
-        let base = home.join(".quantumvault");
-
+    pub fn new(base: PathBuf, password: Vec<u8>) -> Result<Self, String> {
         Ok(Self {
             data_path: base.join("data/hello.txt.qvlt"),
             key_path: base.join("keys"),
+            password: Zeroizing::new(password),
         })
     }
 
@@ -30,14 +30,13 @@ impl EncryptedStorage {
             return Ok(Vec::new());
         }
 
-        ffi::generate_signing_keypair(&self.key_path)?;
 
         let stored = fs::read(&self.data_path).map_err(|e| e.to_string())?;
 
         // Support older encrypted files. AES-GCM authentication must succeed
         // before the plaintext is migrated into the signed format.
         if stored.starts_with(b"QVLT") {
-            let plaintext = ffi::decrypt(&self.key_path, &stored)?;
+            let plaintext = ffi::decrypt(&self.key_path, self.password.as_slice(), &stored)?;
             self.save(&plaintext)?;
             return Ok(plaintext);
         }
@@ -65,7 +64,7 @@ impl EncryptedStorage {
         // Never decrypt unless the ML-DSA signature is valid.
         ffi::verify_signature(&self.key_path, encrypted, signature)?;
 
-        ffi::decrypt(&self.key_path, encrypted)
+        ffi::decrypt(&self.key_path, self.password.as_slice(), encrypted)
     }
 
     pub fn ensure_initialized(&self) -> Result<(), String> {
@@ -76,10 +75,9 @@ impl EncryptedStorage {
     }
 
     pub fn save(&self, plaintext: &[u8]) -> Result<(), String> {
-        ffi::generate_signing_keypair(&self.key_path)?;
 
         let encrypted = ffi::encrypt(&self.key_path, plaintext)?;
-        let signature = ffi::sign(&self.key_path, &encrypted)?;
+        let signature = ffi::sign(&self.key_path, self.password.as_slice(), &encrypted)?;
 
         let signature_len = u32::try_from(signature.len())
             .map_err(|_| "Signature is too large".to_string())?;
