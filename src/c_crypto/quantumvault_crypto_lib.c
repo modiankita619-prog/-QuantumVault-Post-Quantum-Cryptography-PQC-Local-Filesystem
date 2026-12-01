@@ -133,9 +133,6 @@ static int qv_encrypt_private_key(
     if (i2d_PKCS8_PRIV_KEY_INFO(p8, &der_cursor) != der_len)
         goto cleanup;
 
-    if ((size_t)der_len > SIZE_MAX - QVPK_HEADER_LEN - QVPK_TAG_LEN)
-        goto cleanup;
-
     total_len = QVPK_HEADER_LEN + (size_t)der_len + QVPK_TAG_LEN;
 
     output = OPENSSL_zalloc(total_len);
@@ -302,9 +299,6 @@ static EVP_PKEY *qv_decrypt_private_key(
               (uint32_t)envelope[56];
 
     if (der_len == 0 || der_len > INT_MAX)
-        return NULL;
-
-    if ((size_t)der_len > SIZE_MAX - QVPK_HEADER_LEN - QVPK_TAG_LEN)
         return NULL;
 
     expected_len = QVPK_HEADER_LEN + (size_t)der_len + QVPK_TAG_LEN;
@@ -697,9 +691,6 @@ int qv_encrypt_file(
     success = 1;
 
 cleanup:
-    if (key_file)
-        fclose(key_file);
-
     qv_secure_free(aes_key, aes_mapping_len);
     qv_secure_free(shared_secret, shared_secret_mapping_len);
     OPENSSL_clear_free(kem_ciphertext, kem_len);
@@ -714,6 +705,8 @@ cleanup:
 
 int qv_decrypt_file(
     const char *key_directory,
+    const uint8_t *password,
+    size_t password_len,
     const uint8_t *encrypted,
     size_t encrypted_len,
     uint8_t **plaintext,
@@ -722,12 +715,13 @@ int qv_decrypt_file(
     EVP_PKEY *private_key = NULL;
     EVP_PKEY_CTX *kem_ctx = NULL;
     EVP_CIPHER_CTX *cipher_ctx = NULL;
-    FILE *key_file = NULL;
-
     unsigned char *shared_secret = NULL;
     unsigned char *aes_key = NULL;
     size_t aes_mapping_len = 0;
     unsigned char *output = NULL;
+    FILE *key_file = NULL;
+    uint8_t *key_envelope = NULL;
+    size_t key_envelope_len = 0;
 
     size_t header_len = 51;
     size_t kem_len = 0;
@@ -736,13 +730,13 @@ int qv_decrypt_file(
     size_t ciphertext_len = 0;
     size_t output_len = 0;
 
-    char private_path[PATH_MAX];
-    int path_len;
     int out_len = 0;
     int final_len = 0;
     int success = 0;
 
     if (!key_directory || !*key_directory ||
+        !password || password_len == 0 ||
+        password_len > QVPK_MAX_PASSWORD_LEN ||
         !encrypted || !plaintext || !plaintext_len ||
         encrypted_len < header_len + QV_TAG_LEN ||
         encrypted_len > INT_MAX)
@@ -766,8 +760,11 @@ int qv_decrypt_file(
 
     ciphertext_len = encrypted_len - header_len - kem_len - QV_TAG_LEN;
 
-    path_len = snprintf(private_path, sizeof(private_path),
-                        "%s/%s", key_directory, QV_PRIVATE_KEY_FILE);
+    char private_path[PATH_MAX];
+    int path_len = snprintf(
+        private_path, sizeof(private_path),
+        "%s/%s", key_directory, QV_PRIVATE_KEY_FILE
+    );
     if (path_len < 0 || (size_t)path_len >= sizeof(private_path))
         goto cleanup;
 
@@ -775,10 +772,34 @@ int qv_decrypt_file(
     if (!key_file)
         goto cleanup;
 
-    private_key = PEM_read_PrivateKey(key_file, NULL, NULL, NULL);
-    fclose(key_file);
+    if (fseek(key_file, 0, SEEK_END) != 0)
+        goto cleanup;
+
+    long key_file_size = ftell(key_file);
+    if (key_file_size <= 0)
+        goto cleanup;
+
+    key_envelope_len = (size_t)key_file_size;
+
+    if (fseek(key_file, 0, SEEK_SET) != 0)
+        goto cleanup;
+
+    key_envelope = OPENSSL_malloc(key_envelope_len);
+    if (!key_envelope)
+        goto cleanup;
+
+    if (fread(key_envelope, 1, key_envelope_len, key_file) != key_envelope_len)
+        goto cleanup;
+
+    if (fclose(key_file) != 0) {
+        key_file = NULL;
+        goto cleanup;
+    }
     key_file = NULL;
 
+    private_key = qv_decrypt_private_key(
+        key_envelope, key_envelope_len, password, password_len
+    );
     if (!private_key)
         goto cleanup;
 
@@ -837,6 +858,7 @@ int qv_decrypt_file(
 cleanup:
     if (key_file)
         fclose(key_file);
+    OPENSSL_clear_free(key_envelope, key_envelope_len);
 
     qv_secure_free(aes_key, aes_mapping_len);
     qv_secure_free(shared_secret, shared_secret_mapping_len);
@@ -863,38 +885,44 @@ void qv_free_buffer(uint8_t *buffer, size_t buffer_len) {
 #include <openssl/pem.h>
 #include <openssl/crypto.h>
 
-int qv_generate_signing_keypair(const char *key_directory)
-{
+int qv_generate_signing_keypair(
+    const char *key_directory,
+    const uint8_t *password,
+    size_t password_len
+) {
     char private_path[4096], public_path[4096];
     FILE *priv = NULL, *pub = NULL;
     EVP_PKEY_CTX *ctx = NULL;
     EVP_PKEY *key = NULL;
+    uint8_t *envelope = NULL;
+    size_t envelope_len = 0;
     int result = 0;
     int private_created = 0;
     int public_created = 0;
 
-    if (!key_directory ||
-        snprintf(private_path, sizeof(private_path), "%s/mldsa_private.pem", key_directory) >= (int)sizeof(private_path) ||
-        snprintf(public_path, sizeof(public_path), "%s/mldsa_public.pem", key_directory) >= (int)sizeof(public_path))
+    if (!key_directory || !*key_directory ||
+        !password || password_len == 0 ||
+        password_len > QVPK_MAX_PASSWORD_LEN)
         return 0;
 
-    priv = fopen(private_path, "rb");
-    pub = fopen(public_path, "rb");
+    int private_path_len = snprintf(
+        private_path, sizeof(private_path),
+        "%s/%s", key_directory, QV_MLDSA_PRIVATE_KEY_FILE
+    );
+    int public_path_len = snprintf(
+        public_path, sizeof(public_path),
+        "%s/%s", key_directory, QV_MLDSA_PUBLIC_KEY_FILE
+    );
 
-    if (priv && pub) {
-        key = PEM_read_PrivateKey(priv, NULL, NULL, NULL);
-        if (key && EVP_PKEY_is_a(key, "ML-DSA-65"))
-            result = 1;
-        EVP_PKEY_free(key);
-        if (priv) fclose(priv);
-        if (pub) fclose(pub);
-        return result;
-    }
+    if (private_path_len < 0 ||
+        (size_t)private_path_len >= sizeof(private_path) ||
+        public_path_len < 0 ||
+        (size_t)public_path_len >= sizeof(public_path))
+        return 0;
 
-    if (priv) fclose(priv);
-    if (pub) fclose(pub);
-
-    if (access(private_path, F_OK) == 0 || access(public_path, F_OK) == 0)
+    /* Never overwrite existing or legacy key files. */
+    if (access(private_path, F_OK) == 0 ||
+        access(public_path, F_OK) == 0)
         return 0;
 
     ctx = EVP_PKEY_CTX_new_from_name(NULL, "ML-DSA-65", NULL);
@@ -902,84 +930,147 @@ int qv_generate_signing_keypair(const char *key_directory)
         EVP_PKEY_generate(ctx, &key) <= 0)
         goto cleanup;
 
+    if (!qv_encrypt_private_key(key, password, password_len,
+                                &envelope, &envelope_len))
+        goto cleanup;
+
     priv = fopen(private_path, "wx");
     if (!priv)
         goto cleanup;
     private_created = 1;
 
-    if (PEM_write_PrivateKey(priv, key, NULL, NULL, 0, NULL, NULL) != 1 ||
-        fflush(priv) != 0)
+    if (fwrite(envelope, 1, envelope_len, priv) != envelope_len ||
+        fflush(priv) != 0 || fsync(fileno(priv)) != 0)
         goto cleanup;
-    fclose(priv);
+
+    if (fclose(priv) != 0) {
+        priv = NULL;
+        goto cleanup;
+    }
     priv = NULL;
-    chmod(private_path, 0600);
+    if (chmod(private_path, 0600) != 0)
+        goto cleanup;
 
     pub = fopen(public_path, "wx");
     if (!pub)
         goto cleanup;
     public_created = 1;
 
-    if (PEM_write_PUBKEY(pub, key) != 1 || fflush(pub) != 0)
+    if (PEM_write_PUBKEY(pub, key) != 1 ||
+        fflush(pub) != 0 || fsync(fileno(pub)) != 0)
         goto cleanup;
-    fclose(pub);
+
+    if (fclose(pub) != 0) {
+        pub = NULL;
+        goto cleanup;
+    }
     pub = NULL;
-    chmod(public_path, 0600);
+    if (chmod(public_path, 0644) != 0)
+        goto cleanup;
 
     result = 1;
 
 cleanup:
     if (priv) fclose(priv);
     if (pub) fclose(pub);
+
     if (!result) {
-        if (private_created)
-            unlink(private_path);
-        if (public_created)
-            unlink(public_path);
+        if (private_created) unlink(private_path);
+        if (public_created) unlink(public_path);
     }
+
+    OPENSSL_clear_free(envelope, envelope_len);
     EVP_PKEY_free(key);
     EVP_PKEY_CTX_free(ctx);
     return result;
 }
 
-int qv_sign_data(const char *key_directory,
-                 const unsigned char *data, size_t data_len,
-                 unsigned char **signature, size_t *signature_len)
-{
+int qv_sign_data(
+    const char *key_directory,
+    const uint8_t *password,
+    size_t password_len,
+    const uint8_t *data,
+    size_t data_len,
+    uint8_t **signature,
+    size_t *signature_len
+) {
     char path[4096];
     FILE *file = NULL;
     EVP_PKEY *key = NULL;
     EVP_MD_CTX *ctx = NULL;
-    unsigned char *buffer = NULL;
+    uint8_t *envelope = NULL;
+    size_t envelope_len = 0;
+    uint8_t *buffer = NULL;
     size_t length = 0;
     int result = 0;
 
-    if (!key_directory || !signature || !signature_len ||
+    if (!key_directory || !*key_directory ||
+        !password || password_len == 0 ||
+        password_len > QVPK_MAX_PASSWORD_LEN ||
+        !signature || !signature_len ||
         (!data && data_len != 0))
         return 0;
 
     *signature = NULL;
     *signature_len = 0;
 
-    if (snprintf(path, sizeof(path), "%s/mldsa_private.pem", key_directory) >= (int)sizeof(path))
+    int path_len = snprintf(
+        path, sizeof(path), "%s/%s",
+        key_directory, QV_MLDSA_PRIVATE_KEY_FILE
+    );
+    if (path_len < 0 || (size_t)path_len >= sizeof(path))
         return 0;
 
     file = fopen(path, "rb");
-    if (!file) goto cleanup;
-
-    key = PEM_read_PrivateKey(file, NULL, NULL, NULL);
-    if (!key || !EVP_PKEY_is_a(key, "ML-DSA-65")) goto cleanup;
-
-    ctx = EVP_MD_CTX_new();
-    if (!ctx || EVP_DigestSignInit_ex(ctx, NULL, NULL, NULL, NULL, key, NULL) <= 0)
+    if (!file)
         goto cleanup;
 
-    if (EVP_DigestSign(ctx, NULL, &length, data ? data : (const unsigned char *)"", data_len) <= 0)
+    if (fseek(file, 0, SEEK_END) != 0)
+        goto cleanup;
+
+    long file_size = ftell(file);
+    if (file_size <= 0)
+        goto cleanup;
+
+    envelope_len = (size_t)file_size;
+
+    if (fseek(file, 0, SEEK_SET) != 0)
+        goto cleanup;
+
+    envelope = OPENSSL_malloc(envelope_len);
+    if (!envelope)
+        goto cleanup;
+
+    if (fread(envelope, 1, envelope_len, file) != envelope_len)
+        goto cleanup;
+
+    if (fclose(file) != 0) {
+        file = NULL;
+        goto cleanup;
+    }
+    file = NULL;
+
+    key = qv_decrypt_private_key(
+        envelope, envelope_len, password, password_len
+    );
+    if (!key || !EVP_PKEY_is_a(key, "ML-DSA-65"))
+        goto cleanup;
+
+    ctx = EVP_MD_CTX_new();
+    if (!ctx ||
+        EVP_DigestSignInit_ex(ctx, NULL, NULL, NULL, NULL, key, NULL) <= 0)
+        goto cleanup;
+
+    const uint8_t *message = data ? data : (const uint8_t *)"";
+
+    if (EVP_DigestSign(ctx, NULL, &length, message, data_len) <= 0)
         goto cleanup;
 
     buffer = OPENSSL_malloc(length);
-    if (!buffer) goto cleanup;
+    if (!buffer)
+        goto cleanup;
 
-    if (EVP_DigestSign(ctx, buffer, &length, data ? data : (const unsigned char *)"", data_len) <= 0)
+    if (EVP_DigestSign(ctx, buffer, &length, message, data_len) <= 0)
         goto cleanup;
 
     *signature = buffer;
@@ -988,10 +1079,12 @@ int qv_sign_data(const char *key_directory,
     result = 1;
 
 cleanup:
-    if (buffer) OPENSSL_clear_free(buffer, length);
+    if (file)
+        fclose(file);
+    OPENSSL_clear_free(envelope, envelope_len);
+    OPENSSL_clear_free(buffer, length);
     EVP_MD_CTX_free(ctx);
     EVP_PKEY_free(key);
-    if (file) fclose(file);
     return result;
 }
 

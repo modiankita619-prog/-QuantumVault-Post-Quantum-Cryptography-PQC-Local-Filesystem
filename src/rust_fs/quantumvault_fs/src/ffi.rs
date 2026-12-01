@@ -1,11 +1,13 @@
 use std::{ffi::CString, os::raw::c_char, path::Path, ptr, slice};
 
 unsafe extern "C" {
-    fn qv_generate_keypair(key_directory: *const c_char) -> i32;
-    fn qv_generate_signing_keypair(key_directory: *const c_char) -> i32;
+    fn qv_generate_keypair(key_directory: *const c_char, password: *const u8, password_len: usize) -> i32;
+    fn qv_generate_signing_keypair(key_directory: *const c_char, password: *const u8, password_len: usize) -> i32;
 
     fn qv_sign_data(
         key_directory: *const c_char,
+        password: *const u8,
+        password_len: usize,
         data: *const u8,
         data_len: usize,
         signature: *mut *mut u8,
@@ -30,6 +32,8 @@ unsafe extern "C" {
 
     fn qv_decrypt_file(
         key_directory: *const c_char,
+        password: *const u8,
+        password_len: usize,
         encrypted: *const u8,
         encrypted_len: usize,
         plaintext: *mut *mut u8,
@@ -47,10 +51,10 @@ fn key_directory_cstring(path: &Path) -> Result<CString, String> {
     .map_err(|_| "Key directory path contains a null byte".to_string())
 }
 
-pub fn generate_keypair(key_directory: &Path) -> Result<(), String> {
+pub fn generate_keypair(key_directory: &Path, password: &[u8]) -> Result<(), String> {
     let directory = key_directory_cstring(key_directory)?;
 
-    let result = unsafe { qv_generate_keypair(directory.as_ptr()) };
+    let result = unsafe { qv_generate_keypair(directory.as_ptr(), password.as_ptr(), password.len()) };
 
     if result == 1 {
         Ok(())
@@ -59,9 +63,9 @@ pub fn generate_keypair(key_directory: &Path) -> Result<(), String> {
     }
 }
 
-pub fn generate_signing_keypair(key_directory: &Path) -> Result<(), String> {
+pub fn generate_signing_keypair(key_directory: &Path, password: &[u8]) -> Result<(), String> {
     let directory = key_directory_cstring(key_directory)?;
-    let result = unsafe { qv_generate_signing_keypair(directory.as_ptr()) };
+    let result = unsafe { qv_generate_signing_keypair(directory.as_ptr(), password.as_ptr(), password.len()) };
 
     if result == 1 {
         Ok(())
@@ -70,7 +74,7 @@ pub fn generate_signing_keypair(key_directory: &Path) -> Result<(), String> {
     }
 }
 
-pub fn sign(key_directory: &Path, data: &[u8]) -> Result<Vec<u8>, String> {
+pub fn sign(key_directory: &Path, password: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
     let directory = key_directory_cstring(key_directory)?;
     let mut signature = ptr::null_mut();
     let mut signature_len = 0usize;
@@ -78,6 +82,8 @@ pub fn sign(key_directory: &Path, data: &[u8]) -> Result<Vec<u8>, String> {
     let result = unsafe {
         qv_sign_data(
             directory.as_ptr(),
+            password.as_ptr(),
+            password.len(),
             data.as_ptr(),
             data.len(),
             &mut signature,
@@ -150,7 +156,7 @@ pub fn encrypt(key_directory: &Path, plaintext: &[u8]) -> Result<Vec<u8>, String
     Ok(encrypted)
 }
 
-pub fn decrypt(key_directory: &Path, encrypted: &[u8]) -> Result<Vec<u8>, String> {
+pub fn decrypt(key_directory: &Path, password: &[u8], encrypted: &[u8]) -> Result<Vec<u8>, String> {
     let directory = key_directory_cstring(key_directory)?;
     let mut output = ptr::null_mut();
     let mut output_len = 0usize;
@@ -158,6 +164,8 @@ pub fn decrypt(key_directory: &Path, encrypted: &[u8]) -> Result<Vec<u8>, String
     let result = unsafe {
         qv_decrypt_file(
             directory.as_ptr(),
+            password.as_ptr(),
+            password.len(),
             encrypted.as_ptr(),
             encrypted.len(),
             &mut output,
@@ -181,52 +189,101 @@ pub fn decrypt(key_directory: &Path, encrypted: &[u8]) -> Result<Vec<u8>, String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    static TEST_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn new() -> Self {
+            let id = TEST_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "quantumvault-ffi-test-{}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("Could not create temporary test directory");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const TEST_PASSWORD: &[u8] = b"QuantumVault-Test-Password-2026";
 
     #[test]
-    fn rust_c_encryption_roundtrip() {
-        let key_directory =
-            PathBuf::from(std::env::var("HOME").unwrap()).join(".quantumvault/keys");
+    fn rust_c_encryption_roundtrip_and_wrong_password() {
+        let temporary = TestDirectory::new();
+        let key_directory = temporary.path();
+
+        generate_keypair(key_directory, TEST_PASSWORD)
+            .expect("ML-KEM key generation failed");
 
         let original = b"QuantumVault Rust-C FFI integration test";
 
-        let encrypted = encrypt(&key_directory, original).expect("Encryption through C failed");
+        let encrypted = encrypt(key_directory, original)
+            .expect("Encryption through C failed");
 
         assert_ne!(encrypted, original);
 
-        let decrypted = decrypt(&key_directory, &encrypted).expect("Decryption through C failed");
+        let decrypted = decrypt(key_directory, TEST_PASSWORD, &encrypted)
+            .expect("Decryption with correct password failed");
 
         assert_eq!(decrypted, original);
 
-        println!("Rust-C encryption and decryption: SUCCESS");
+        assert!(
+            decrypt(key_directory, b"Wrong-Password", &encrypted).is_err(),
+            "Decryption unexpectedly succeeded with a wrong password"
+        );
+
+        println!("ML-KEM password-protected encryption roundtrip: SUCCESS");
+        println!("Wrong-password rejection: SUCCESS");
     }
 
     #[test]
     fn mldsa_signature_and_tamper_detection() {
-        let key_directory =
-            PathBuf::from(std::env::var("HOME").unwrap()).join(".quantumvault/keys");
+        let temporary = TestDirectory::new();
+        let key_directory = temporary.path();
 
-        generate_signing_keypair(&key_directory)
-            .expect("ML-DSA signing keypair validation failed");
+        generate_signing_keypair(key_directory, TEST_PASSWORD)
+            .expect("ML-DSA signing keypair generation failed");
 
-        let message = b"QuantumVault ML-DSA Week 3 integrity test";
+        let message = b"QuantumVault ML-DSA password protection test";
 
-        let signature = sign(&key_directory, message)
+        let signature = sign(key_directory, TEST_PASSWORD, message)
             .expect("ML-DSA signing failed");
 
         assert!(!signature.is_empty());
 
-        verify_signature(&key_directory, message, &signature)
+        verify_signature(key_directory, message, &signature)
             .expect("Valid ML-DSA signature was rejected");
+
+        assert!(
+            sign(key_directory, b"Wrong-Password", message).is_err(),
+            "Signing unexpectedly succeeded with a wrong password"
+        );
 
         let mut tampered_message = message.to_vec();
         tampered_message[0] ^= 1;
 
         assert!(
-            verify_signature(&key_directory, &tampered_message, &signature).is_err(),
+            verify_signature(key_directory, &tampered_message, &signature).is_err(),
             "Tampered data was incorrectly accepted"
         );
 
-        println!("ML-DSA signing and tamper detection: SUCCESS");
+        println!("ML-DSA password-protected signing: SUCCESS");
+        println!("Signature tamper detection: SUCCESS");
     }
 }
