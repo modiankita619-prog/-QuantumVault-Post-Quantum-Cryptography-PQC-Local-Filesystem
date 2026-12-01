@@ -70,17 +70,357 @@ static void qv_secure_free(void *memory, size_t mapping_len) {
     munlock(memory, mapping_len);
     munmap(memory, mapping_len);
 }
+ #define QVPK_MAGIC "QVPK"
+#define QVPK_VERSION 1
+#define QVPK_ITERATIONS 600000
+#define QVPK_HEADER_LEN 57
+#define QVPK_TAG_LEN QV_TAG_LEN
+#define QVPK_MAX_PASSWORD_LEN 1024
 
-int qv_generate_keypair(const char *key_directory) {
+/*
+ * Serialize a private key as PKCS#8 DER and protect it with
+ * PBKDF2-HMAC-SHA256 and AES-256-GCM.
+ *
+ * Envelope layout:
+ * magic(4) | version(1) | iterations(4) | salt(32) |
+ * nonce(12) | DER length(4) | ciphertext | GCM tag(16)
+ */
+static int qv_encrypt_private_key(
+    EVP_PKEY *private_key,
+    const uint8_t *password,
+    size_t password_len,
+    uint8_t **envelope,
+    size_t *envelope_len
+) {
+    PKCS8_PRIV_KEY_INFO *p8 = NULL;
+    EVP_CIPHER_CTX *cipher_ctx = NULL;
+    uint8_t *der = NULL;
+    uint8_t *output = NULL;
+    uint8_t *aes_key = NULL;
+    size_t aes_mapping_len = 0;
+    unsigned char salt[QV_SALT_LEN];
+    unsigned char nonce[QV_NONCE_LEN];
+    unsigned char tag[QV_TAG_LEN];
+    unsigned char *der_cursor;
+    int der_len = 0;
+    int aad_len = 0;
+    int encrypted_len = 0;
+    int final_len = 0;
+    size_t total_len = 0;
+    int result = 0;
+
+    if (!private_key || !password || password_len == 0 ||
+        password_len > QVPK_MAX_PASSWORD_LEN ||
+        password_len > INT_MAX || !envelope || !envelope_len)
+        return 0;
+
+    *envelope = NULL;
+    *envelope_len = 0;
+
+    p8 = EVP_PKEY2PKCS8(private_key);
+    if (!p8)
+        goto cleanup;
+
+    der_len = i2d_PKCS8_PRIV_KEY_INFO(p8, NULL);
+    if (der_len <= 0)
+        goto cleanup;
+
+    der = OPENSSL_malloc((size_t)der_len);
+    if (!der)
+        goto cleanup;
+
+    der_cursor = der;
+    if (i2d_PKCS8_PRIV_KEY_INFO(p8, &der_cursor) != der_len)
+        goto cleanup;
+
+    if ((size_t)der_len > SIZE_MAX - QVPK_HEADER_LEN - QVPK_TAG_LEN)
+        goto cleanup;
+
+    total_len = QVPK_HEADER_LEN + (size_t)der_len + QVPK_TAG_LEN;
+
+    output = OPENSSL_zalloc(total_len);
+    if (!output)
+        goto cleanup;
+
+    aes_key = qv_secure_alloc(QV_KEY_LEN, &aes_mapping_len);
+    if (!aes_key)
+        goto cleanup;
+
+    if (RAND_bytes(salt, sizeof(salt)) != 1 ||
+        RAND_bytes(nonce, sizeof(nonce)) != 1)
+        goto cleanup;
+
+    memcpy(output, QVPK_MAGIC, 4);
+    output[4] = QVPK_VERSION;
+
+    output[5] = (unsigned char)((QVPK_ITERATIONS >> 24) & 0xff);
+    output[6] = (unsigned char)((QVPK_ITERATIONS >> 16) & 0xff);
+    output[7] = (unsigned char)((QVPK_ITERATIONS >> 8) & 0xff);
+    output[8] = (unsigned char)(QVPK_ITERATIONS & 0xff);
+
+    memcpy(output + 9, salt, QV_SALT_LEN);
+    memcpy(output + 41, nonce, QV_NONCE_LEN);
+
+    output[53] = (unsigned char)(((uint32_t)der_len >> 24) & 0xff);
+    output[54] = (unsigned char)(((uint32_t)der_len >> 16) & 0xff);
+    output[55] = (unsigned char)(((uint32_t)der_len >> 8) & 0xff);
+    output[56] = (unsigned char)((uint32_t)der_len & 0xff);
+
+    if (PKCS5_PBKDF2_HMAC(
+            (const char *)password,
+            (int)password_len,
+            salt,
+            sizeof(salt),
+            QVPK_ITERATIONS,
+            EVP_sha256(),
+            QV_KEY_LEN,
+            aes_key
+        ) != 1)
+        goto cleanup;
+
+    cipher_ctx = EVP_CIPHER_CTX_new();
+    if (!cipher_ctx)
+        goto cleanup;
+
+    if (EVP_EncryptInit_ex(
+            cipher_ctx, EVP_aes_256_gcm(), NULL, NULL, NULL
+        ) != 1)
+        goto cleanup;
+
+    if (EVP_CIPHER_CTX_ctrl(
+            cipher_ctx, EVP_CTRL_GCM_SET_IVLEN, QV_NONCE_LEN, NULL
+        ) != 1)
+        goto cleanup;
+
+    if (EVP_EncryptInit_ex(
+            cipher_ctx, NULL, NULL, aes_key, nonce
+        ) != 1)
+        goto cleanup;
+
+    if (EVP_EncryptUpdate(
+            cipher_ctx, NULL, &aad_len,
+            output, QVPK_HEADER_LEN
+        ) != 1)
+        goto cleanup;
+
+    if (EVP_EncryptUpdate(
+            cipher_ctx,
+            output + QVPK_HEADER_LEN,
+            &encrypted_len,
+            der,
+            der_len
+        ) != 1)
+        goto cleanup;
+
+    if (EVP_EncryptFinal_ex(
+            cipher_ctx,
+            output + QVPK_HEADER_LEN + encrypted_len,
+            &final_len
+        ) != 1)
+        goto cleanup;
+
+    if ((size_t)(encrypted_len + final_len) != (size_t)der_len)
+        goto cleanup;
+
+    if (EVP_CIPHER_CTX_ctrl(
+            cipher_ctx, EVP_CTRL_GCM_GET_TAG, QV_TAG_LEN, tag
+        ) != 1)
+        goto cleanup;
+
+    memcpy(output + QVPK_HEADER_LEN + (size_t)der_len,
+           tag, QV_TAG_LEN);
+
+    *envelope = output;
+    *envelope_len = total_len;
+    output = NULL;
+    result = 1;
+
+cleanup:
+    if (der)
+        OPENSSL_clear_free(der, der_len > 0 ? (size_t)der_len : 0);
+
+    if (output)
+        OPENSSL_clear_free(output, total_len);
+
+    if (aes_key)
+        qv_secure_free(aes_key, aes_mapping_len);
+
+    EVP_CIPHER_CTX_free(cipher_ctx);
+    PKCS8_PRIV_KEY_INFO_free(p8);
+
+    OPENSSL_cleanse(salt, sizeof(salt));
+    OPENSSL_cleanse(nonce, sizeof(nonce));
+    OPENSSL_cleanse(tag, sizeof(tag));
+
+    return result;
+}
+static EVP_PKEY *qv_decrypt_private_key(
+    const uint8_t *envelope,
+    size_t envelope_len,
+    const uint8_t *password,
+    size_t password_len
+) {
+    EVP_CIPHER_CTX *cipher_ctx = NULL;
+    PKCS8_PRIV_KEY_INFO *p8 = NULL;
+    EVP_PKEY *private_key = NULL;
+
+    uint8_t *aes_key = NULL;
+    uint8_t *der = NULL;
+    size_t aes_mapping_len = 0;
+    size_t der_mapping_len = 0;
+
+    uint32_t iterations;
+    uint32_t der_len;
+    size_t expected_len;
+
+    int aad_len = 0;
+    int decrypted_len = 0;
+    int final_len = 0;
+    const unsigned char *der_cursor;
+
+    if (!envelope || !password || password_len == 0 ||
+        password_len > QVPK_MAX_PASSWORD_LEN ||
+        password_len > INT_MAX ||
+        envelope_len < QVPK_HEADER_LEN + QVPK_TAG_LEN)
+        return NULL;
+
+    if (memcmp(envelope, QVPK_MAGIC, 4) != 0 ||
+        envelope[4] != QVPK_VERSION)
+        return NULL;
+
+    iterations = ((uint32_t)envelope[5] << 24) |
+                 ((uint32_t)envelope[6] << 16) |
+                 ((uint32_t)envelope[7] << 8) |
+                 (uint32_t)envelope[8];
+
+    if (iterations != QVPK_ITERATIONS)
+        return NULL;
+
+    der_len = ((uint32_t)envelope[53] << 24) |
+              ((uint32_t)envelope[54] << 16) |
+              ((uint32_t)envelope[55] << 8) |
+              (uint32_t)envelope[56];
+
+    if (der_len == 0 || der_len > INT_MAX)
+        return NULL;
+
+    if ((size_t)der_len > SIZE_MAX - QVPK_HEADER_LEN - QVPK_TAG_LEN)
+        return NULL;
+
+    expected_len = QVPK_HEADER_LEN + (size_t)der_len + QVPK_TAG_LEN;
+
+    if (envelope_len != expected_len)
+        return NULL;
+
+    aes_key = qv_secure_alloc(QV_KEY_LEN, &aes_mapping_len);
+    if (!aes_key)
+        goto cleanup;
+
+    der = qv_secure_alloc((size_t)der_len, &der_mapping_len);
+    if (!der)
+        goto cleanup;
+
+    if (PKCS5_PBKDF2_HMAC(
+            (const char *)password,
+            (int)password_len,
+            envelope + 9,
+            QV_SALT_LEN,
+            (int)iterations,
+            EVP_sha256(),
+            QV_KEY_LEN,
+            aes_key
+        ) != 1)
+        goto cleanup;
+
+    cipher_ctx = EVP_CIPHER_CTX_new();
+    if (!cipher_ctx)
+        goto cleanup;
+
+    if (EVP_DecryptInit_ex(
+            cipher_ctx, EVP_aes_256_gcm(), NULL, NULL, NULL
+        ) != 1)
+        goto cleanup;
+
+    if (EVP_CIPHER_CTX_ctrl(
+            cipher_ctx, EVP_CTRL_GCM_SET_IVLEN, QV_NONCE_LEN, NULL
+        ) != 1)
+        goto cleanup;
+
+    if (EVP_DecryptInit_ex(
+            cipher_ctx, NULL, NULL, aes_key, envelope + 41
+        ) != 1)
+        goto cleanup;
+
+    if (EVP_DecryptUpdate(
+            cipher_ctx, NULL, &aad_len,
+            envelope, QVPK_HEADER_LEN
+        ) != 1)
+        goto cleanup;
+
+    if (EVP_DecryptUpdate(
+            cipher_ctx,
+            der,
+            &decrypted_len,
+            envelope + QVPK_HEADER_LEN,
+            (int)der_len
+        ) != 1)
+        goto cleanup;
+
+    if (EVP_CIPHER_CTX_ctrl(
+            cipher_ctx,
+            EVP_CTRL_GCM_SET_TAG,
+            QV_TAG_LEN,
+            (void *)(envelope + QVPK_HEADER_LEN + (size_t)der_len)
+        ) != 1)
+        goto cleanup;
+
+    if (EVP_DecryptFinal_ex(
+            cipher_ctx, der + decrypted_len, &final_len
+        ) != 1)
+        goto cleanup;
+
+    if ((size_t)(decrypted_len + final_len) != (size_t)der_len)
+        goto cleanup;
+
+    der_cursor = der;
+    p8 = d2i_PKCS8_PRIV_KEY_INFO(
+        NULL, &der_cursor, (long)der_len
+    );
+
+    if (!p8 || der_cursor != der + der_len)
+        goto cleanup;
+
+    private_key = EVP_PKCS82PKEY(p8);
+
+cleanup:
+    PKCS8_PRIV_KEY_INFO_free(p8);
+    EVP_CIPHER_CTX_free(cipher_ctx);
+
+    if (der)
+        qv_secure_free(der, der_mapping_len);
+
+    if (aes_key)
+        qv_secure_free(aes_key, aes_mapping_len);
+
+    return private_key;
+}
+int qv_generate_keypair(
+    const char *key_directory,
+    const uint8_t *password,
+    size_t password_len
+) {
     EVP_PKEY_CTX *ctx = NULL;
     EVP_PKEY *key = NULL;
+    uint8_t *encrypted_private = NULL;
+    size_t encrypted_len = 0;
     char private_path[PATH_MAX];
     char public_path[PATH_MAX];
     FILE *private_file = NULL;
     FILE *public_file = NULL;
     int result = 0;
 
-    if (!key_directory || !*key_directory)
+    if (!key_directory || !*key_directory || !password ||
+        password_len == 0 || password_len > QVPK_MAX_PASSWORD_LEN)
         return 0;
 
     if (mkdir(key_directory, 0700) != 0 && errno != EEXIST)
@@ -110,6 +450,11 @@ int qv_generate_keypair(const char *key_directory) {
         EVP_PKEY_generate(ctx, &key) <= 0)
         goto cleanup;
 
+    if (!qv_encrypt_private_key(
+            key, password, password_len,
+            &encrypted_private, &encrypted_len))
+        goto cleanup;
+
     int private_fd = open(private_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (private_fd < 0)
         goto cleanup;
@@ -121,7 +466,8 @@ int qv_generate_keypair(const char *key_directory) {
         goto cleanup;
     }
 
-    if (!PEM_write_PrivateKey(private_file, key, NULL, NULL, 0, NULL, NULL) ||
+    if (fwrite(encrypted_private, 1, encrypted_len, private_file)
+            != encrypted_len ||
         fflush(private_file) != 0 || fsync(fileno(private_file)) != 0)
         goto cleanup;
 
@@ -163,6 +509,8 @@ cleanup:
         unlink(private_path);
         unlink(public_path);
     }
+    if (encrypted_private)
+        OPENSSL_clear_free(encrypted_private, encrypted_len);
     EVP_PKEY_free(key);
     EVP_PKEY_CTX_free(ctx);
     return result;

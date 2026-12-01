@@ -4,12 +4,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
-int qv_generate_keypair(const char *key_directory);
+int qv_generate_keypair(
+    const char *key_directory,
+    const uint8_t *password,
+    size_t password_len
+);
 
-int qv_generate_signing_keypair(const char *key_directory);
+int qv_generate_signing_keypair(
+    const char *key_directory,
+    const uint8_t *password,
+    size_t password_len
+);
 
 int qv_sign_data(
     const char *key_directory,
+    const uint8_t *password,
+    size_t password_len,
     const uint8_t *data,
     size_t data_len,
     uint8_t **signature,
@@ -34,6 +44,8 @@ int qv_encrypt_file(
 
 int qv_decrypt_file(
     const char *key_directory,
+    const uint8_t *password,
+    size_t password_len,
     const uint8_t *encrypted,
     size_t encrypted_len,
     uint8_t **plaintext,
