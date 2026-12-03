@@ -118,3 +118,124 @@ impl EncryptedStorage {
         result.map_err(|e| e.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        os::unix::fs::PermissionsExt,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    static TEST_ID: AtomicU64 = AtomicU64::new(0);
+    const TEST_PASSWORD: &[u8] = b"QuantumVault-Storage-Test-2026";
+
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn new() -> Self {
+            let id = TEST_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "quantumvault-storage-test-{}-{id}",
+                std::process::id()
+            ));
+
+            fs::create_dir_all(path.join("data")).expect("Could not create data directory");
+            fs::create_dir_all(path.join("keys")).expect("Could not create keys directory");
+
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn setup() -> (TestDirectory, EncryptedStorage) {
+        let temporary = TestDirectory::new();
+
+        ffi::generate_keypair(&temporary.0.join("keys"), TEST_PASSWORD)
+            .expect("ML-KEM key generation failed");
+
+        ffi::generate_signing_keypair(&temporary.0.join("keys"), TEST_PASSWORD)
+            .expect("ML-DSA key generation failed");
+
+        let storage = EncryptedStorage::new(temporary.0.clone(), TEST_PASSWORD.to_vec())
+            .expect("Storage initialization failed");
+
+        (temporary, storage)
+    }
+
+    #[test]
+    fn storage_save_load_roundtrip_and_permissions() {
+        let (_temporary, storage) = setup();
+        let original = b"QuantumVault encrypted storage integration test";
+
+        storage.save(original).expect("Storage save failed");
+
+        let loaded = storage.load().expect("Storage load failed");
+        assert_eq!(loaded, original);
+
+        let metadata = fs::metadata(&storage.data_path)
+            .expect("Could not read encrypted file metadata");
+
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+
+        println!("Encrypted storage save/load roundtrip: SUCCESS");
+        println!("Encrypted storage file permissions (600): SUCCESS");
+    }
+
+    #[test]
+    fn storage_rejects_wrong_password() {
+        let (temporary, storage) = setup();
+        storage.save(b"Password protection test")
+            .expect("Storage save failed");
+
+        let wrong_password_storage = EncryptedStorage::new(
+            temporary.0.clone(),
+            b"Wrong-Password".to_vec(),
+        )
+        .expect("Could not initialize wrong-password storage");
+
+        assert!(
+            wrong_password_storage.load().is_err(),
+            "Storage unexpectedly loaded with a wrong password"
+        );
+
+        println!("Encrypted storage wrong-password rejection: SUCCESS");
+    }
+
+    #[test]
+    fn storage_rejects_tampering_and_invalid_header() {
+        let (_temporary, storage) = setup();
+        storage.save(b"Tamper detection test")
+            .expect("Storage save failed");
+
+        let mut stored = fs::read(&storage.data_path)
+            .expect("Could not read stored file");
+
+        let last = stored.len() - 1;
+        stored[last] ^= 1;
+
+        fs::write(&storage.data_path, &stored)
+            .expect("Could not write tampered file");
+
+        assert!(
+            storage.load().is_err(),
+            "Tampered storage data was incorrectly accepted"
+        );
+
+        fs::write(&storage.data_path, b"INVALID")
+            .expect("Could not write invalid header");
+
+        assert!(
+            storage.load().is_err(),
+            "Invalid storage header was incorrectly accepted"
+        );
+
+        println!("Encrypted storage tamper detection: SUCCESS");
+        println!("Invalid storage header rejection: SUCCESS");
+    }
+}
