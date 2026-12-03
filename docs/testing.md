@@ -7,6 +7,7 @@
 - Cryptographic library: OpenSSL
 - Programming languages: C and Rust
 - Filesystem interface: FUSE
+- Rust test framework: Cargo
 
 ## 2. ML-KEM-768 Test
 
@@ -34,62 +35,104 @@ Operations tested:
 Recorded result: Encryption and decryption succeeded, and the original
 message was recovered.
 
-## 4. Integrated Cryptography Test
+## 4. Integrated Cryptography and Rust-C FFI Tests
 
-Test objective: Verify the combined ML-KEM, HKDF and AES-GCM workflow.
-
-Operations tested:
-- ML-KEM shared-secret establishment
-- HKDF-SHA256 key derivation
-- AES-256-GCM encryption
-- AES-256-GCM decryption
-- Authentication-tag tamper detection
-
-Recorded output:
-
-- ML-KEM-768 shared secret: SUCCESS
-- HKDF-SHA256 AES key derivation: SUCCESS
-- AES-256-GCM encryption: SUCCESS
-- AES-256-GCM authentication: SUCCESS
-- AES-256-GCM tamper detection: SUCCESS (modified tag rejected)
-
-## 5. FUSE Filesystem Test
-
-Test objective: Verify basic virtual file operations.
+Test objective: Verify integration between Rust and the C cryptographic
+implementation.
 
 Operations tested:
+- ML-KEM-768 key generation
+- Password-protected private-key encryption
+- Encryption and decryption through Rust-C FFI
+- Correct-password decryption
+- Wrong-password rejection
+- ML-DSA signing and signature verification
+- Wrong-password signing rejection
+- Tampered-message detection
+
+Recorded automated results:
+- Rust-C encryption roundtrip: PASS
+- Wrong-password decryption rejection: PASS
+- ML-DSA signing and verification: PASS
+- Wrong-password signing rejection: PASS
+- Signature tamper detection: PASS
+
+## 5. Encrypted Storage Tests
+
+Test objective: Verify the Rust encrypted-storage implementation.
+
+Automated operations tested:
+- Saving and loading file content
+- Correct-password decryption
+- Wrong-password rejection
+- Tampered storage data rejection
+- Invalid storage header rejection
+- Encrypted storage file permission check
+
+Recorded result:
+- Save/load roundtrip: PASS
+- Wrong-password rejection: PASS
+- Tamper detection: PASS
+- Invalid header rejection: PASS
+- File permissions (0600): PASS
+
+## 6. FUSE Filesystem Integration Test
+
+Test objective: Verify encrypted storage through the mounted FUSE filesystem.
+
+Operations tested:
+- Initializing an isolated test vault
+- Generating ML-KEM and ML-DSA key pairs
 - Mounting the filesystem
 - Listing the mounted directory
 - Writing to `hello.txt`
 - Reading file content
-- Replacing existing content
-- Checking file size
+- Unmounting the filesystem
+- Remounting the filesystem
+- Reading the previously written content after remounting
 
-Recorded test messages:
+Recorded test message:
 
-`QuantumVault writable filesystem test`
+`QuantumVault FUSE write test - Thursday`
 
-`Second QuantumVault test`
+Recorded results:
+- FUSE mount: SUCCESS
+- File write and read: SUCCESS
+- Unmount and remount: SUCCESS
+- Content persistence after remount: SUCCESS
+- Encrypted backing file creation: SUCCESS
+- Backing file permissions (0600): SUCCESS
 
-The expected content was successfully read from the mounted virtual file.
+Testing was performed in an isolated temporary vault, not the original
+user vault.
 
-## 6. Test Scope and Limitations
+## 7. Test Scope and Limitations
 
-These tests demonstrate individual cryptographic operations and basic
-filesystem functionality.
+The tests demonstrate:
+- Individual cryptographic operations.
+- Rust-to-C cryptographic integration.
+- Password-protected private-key operations.
+- ML-DSA signature verification and tamper detection.
+- Automated encrypted-storage tests.
+- Writable FUSE integration with encrypted backing storage.
+- Persistence across unmounting and remounting.
 
-They do not demonstrate:
-- Encryption of files through the mounted FUSE filesystem.
-- Persistence of encrypted files after unmounting.
-- Rust-to-C integration.
-- Persistent key management.
-- ML-DSA signature generation and verification.
+These tests do not establish:
 - Production-level security or performance.
+- Resistance to all filesystem attacks.
+- Crash recovery and concurrent-write safety.
+- Comprehensive security auditing.
+- Production readiness.
 
-## 7. Overall Result
+## 8. Overall Result
 
-The C cryptographic demonstrations and writable Rust/FUSE prototype
-were tested separately.
+The C cryptographic implementation, Rust-C FFI integration,
+encrypted-storage layer and writable Rust/FUSE prototype have been tested.
 
-The results establish a working foundation for further development.
-A complete encrypted virtual filesystem remains future work.
+The five automated Rust tests passed with zero failures.
+
+Manual FUSE integration testing also demonstrated successful file
+operations and persistence across unmounting and remounting.
+
+Further security validation, performance testing and hardening remain
+necessary before production use.
