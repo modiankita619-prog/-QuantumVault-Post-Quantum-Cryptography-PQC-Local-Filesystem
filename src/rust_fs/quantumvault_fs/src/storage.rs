@@ -197,6 +197,23 @@ mod tests {
     }
 
     #[test]
+    fn storage_load_migrates_legacy_encrypted_file() {
+        let (_directory, storage) = setup();
+
+        let legacy = ffi::encrypt(&storage.key_path, storage.password.as_slice())
+            .expect("Legacy encryption failed");
+        fs::write(&storage.data_path, &legacy).expect("Could not write legacy file");
+
+        assert_eq!(
+            storage.load().expect("Legacy migration failed"),
+            storage.load().expect("Could not load migrated file")
+        );
+
+        let migrated = fs::read(&storage.data_path).expect("Could not read migrated file");
+        assert!(migrated.starts_with(SIGNED_MAGIC));
+    }
+
+    #[test]
     fn storage_rejects_wrong_password() {
         let (temporary, storage) = setup();
         storage
