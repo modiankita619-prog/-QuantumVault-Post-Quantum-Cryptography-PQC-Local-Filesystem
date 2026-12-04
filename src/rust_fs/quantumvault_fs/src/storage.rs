@@ -182,6 +182,21 @@ mod tests {
     }
 
     #[test]
+    fn storage_repeated_save_replaces_previous_contents() {
+        let (_directory, storage) = setup();
+
+        storage.save(b"first version").expect("First save failed");
+        storage
+            .save(b"updated version")
+            .expect("Second save failed");
+
+        assert_eq!(
+            storage.load().expect("Could not load updated contents"),
+            b"updated version"
+        );
+    }
+
+    #[test]
     fn storage_rejects_wrong_password() {
         let (temporary, storage) = setup();
         storage
