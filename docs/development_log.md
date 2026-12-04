@@ -129,11 +129,19 @@ Commit: `ea9f975` – Test migration of legacy encrypted storage files
 - Added a test for loading an older encrypted file and migrating it to
   the signed-file format.
 
+## Milestone 20 – In-Memory FUSE File Timestamps (Pending Commit)
+
+- Added in-memory access, modification and change timestamp tracking.
+- Updated FUSE lookup and attribute retrieval to return stored timestamps.
+- Updated read, write, resize and create operations to maintain timestamps.
+- Added tests for explicit timestamp preservation and current-time resolution.
+- Timestamp metadata is currently in memory and is not persisted across restarts.
+
 ## Current Validation Status
 
 The latest recorded Rust test run completed with:
 
-- 7 tests passed.
+- 9 tests passed.
 - 0 tests failed.
 - Rust formatting applied before the test run.
 

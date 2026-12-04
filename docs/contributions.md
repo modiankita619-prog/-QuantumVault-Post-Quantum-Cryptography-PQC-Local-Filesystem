@@ -26,6 +26,7 @@ Working branch: `garima11`
 - Implemented lookup, attribute retrieval, directory listing, file opening, reading, writing, creation and resizing operations.
 - Integrated encrypted storage with the filesystem.
 - Implemented persistent encrypted file save and load operations.
+- Added in-memory file access, modification and change timestamp handling.
 - Added signed-file validation before decryption.
 - Added support for migration from the older QVLT encrypted-file format.
 
@@ -39,7 +40,7 @@ Working branch: `garima11`
 
 ### D. Testing and Validation
 
-The Rust test suite contains seven tests covering:
+The Rust test suite contains nine tests covering:
 
 - C/Rust encryption and decryption round-trip, including wrong-password rejection.
 - ML-DSA signature verification and tamper detection.
@@ -48,8 +49,10 @@ The Rust test suite contains seven tests covering:
 - Legacy encrypted-file migration.
 - Storage wrong-password rejection.
 - Storage tampering and invalid-header rejection.
+- Preservation of explicitly supplied file timestamps.
+- Resolution of the current-time timestamp value.
 
-Latest recorded test result: 7 passed, 0 failed.
+Latest recorded test result: 9 passed, 0 failed.
 
 ### E. Documentation and Repository Management
 

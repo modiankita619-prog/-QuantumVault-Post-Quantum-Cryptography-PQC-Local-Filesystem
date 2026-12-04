@@ -17,9 +17,27 @@ const TTL: Duration = Duration::from_secs(1);
 const ROOT: u64 = 1;
 const FILE: u64 = 2;
 
+struct FileTimestamps {
+    atime: std::time::SystemTime,
+    mtime: std::time::SystemTime,
+    ctime: std::time::SystemTime,
+}
+
+impl FileTimestamps {
+    fn new() -> Self {
+        let now = std::time::SystemTime::now();
+        Self {
+            atime: now,
+            mtime: now,
+            ctime: now,
+        }
+    }
+}
+
 struct QuantumVaultFS {
     content: Mutex<Vec<u8>>,
     storage: storage::EncryptedStorage,
+    timestamps: Mutex<FileTimestamps>,
 }
 
 impl QuantumVaultFS {
@@ -30,6 +48,7 @@ impl QuantumVaultFS {
         Ok(Self {
             content: Mutex::new(content),
             storage,
+            timestamps: Mutex::new(FileTimestamps::new()),
         })
     }
 }
@@ -38,7 +57,12 @@ impl Filesystem for QuantumVaultFS {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         if parent == INodeNo(ROOT) && name == OsStr::new("hello.txt") {
             let content = self.content.lock().unwrap();
-            reply.entry(&TTL, &file_attr(content.len() as u64), Generation(0));
+            let timestamps = self.timestamps.lock().unwrap();
+            reply.entry(
+                &TTL,
+                &file_attr(content.len() as u64, &timestamps),
+                Generation(0),
+            );
         } else {
             reply.error(Errno::ENOENT);
         }
@@ -49,7 +73,8 @@ impl Filesystem for QuantumVaultFS {
             ROOT => reply.attr(&TTL, &directory_attr()),
             FILE => {
                 let content = self.content.lock().unwrap();
-                reply.attr(&TTL, &file_attr(content.len() as u64));
+                let timestamps = self.timestamps.lock().unwrap();
+                reply.attr(&TTL, &file_attr(content.len() as u64, &timestamps));
             }
             _ => reply.error(Errno::ENOENT),
         }
@@ -90,8 +115,8 @@ impl Filesystem for QuantumVaultFS {
         _uid: Option<u32>,
         _gid: Option<u32>,
         size: Option<u64>,
-        _atime: Option<fuser::TimeOrNow>,
-        _mtime: Option<fuser::TimeOrNow>,
+        atime: Option<fuser::TimeOrNow>,
+        mtime: Option<fuser::TimeOrNow>,
         _ctime: Option<std::time::SystemTime>,
         _fh: Option<FileHandle>,
         _crtime: Option<std::time::SystemTime>,
@@ -102,6 +127,9 @@ impl Filesystem for QuantumVaultFS {
     ) {
         if ino.0 == FILE {
             let mut content = self.content.lock().unwrap();
+            let content_changed = size.is_some();
+            let atime_changed = atime.is_some();
+            let mtime_changed = mtime.is_some();
 
             if let Some(new_size) = size {
                 let Ok(new_size) = usize::try_from(new_size) else {
@@ -120,7 +148,23 @@ impl Filesystem for QuantumVaultFS {
                 *content = updated;
             }
 
-            reply.attr(&TTL, &file_attr(content.len() as u64));
+            let mut timestamps = self.timestamps.lock().unwrap();
+
+            if let Some(value) = atime {
+                timestamps.atime = resolve_timestamp(value);
+            }
+
+            if let Some(value) = mtime {
+                timestamps.mtime = resolve_timestamp(value);
+            } else if content_changed {
+                timestamps.mtime = std::time::SystemTime::now();
+            }
+
+            if content_changed || atime_changed || mtime_changed {
+                timestamps.ctime = std::time::SystemTime::now();
+            }
+
+            reply.attr(&TTL, &file_attr(content.len() as u64, &timestamps));
         } else if ino.0 == ROOT {
             reply.attr(&TTL, &directory_attr());
         } else {
@@ -158,6 +202,8 @@ impl Filesystem for QuantumVaultFS {
                 return;
             }
         };
+
+        self.timestamps.lock().unwrap().atime = std::time::SystemTime::now();
 
         let start = offset as usize;
 
@@ -216,6 +262,12 @@ impl Filesystem for QuantumVaultFS {
         }
 
         *content = updated;
+
+        let now = std::time::SystemTime::now();
+        let mut timestamps = self.timestamps.lock().unwrap();
+        timestamps.mtime = now;
+        timestamps.ctime = now;
+
         reply.written(data.len() as u32);
     }
 
@@ -236,9 +288,12 @@ impl Filesystem for QuantumVaultFS {
             }
 
             let content = self.content.lock().unwrap();
+            let mut timestamps = self.timestamps.lock().unwrap();
+            *timestamps = FileTimestamps::new();
+
             reply.created(
                 &TTL,
-                &file_attr(content.len() as u64),
+                &file_attr(content.len() as u64, &timestamps),
                 Generation(0),
                 FileHandle(0),
                 FopenFlags::empty(),
@@ -248,7 +303,12 @@ impl Filesystem for QuantumVaultFS {
         }
     }
 }
-
+fn resolve_timestamp(value: fuser::TimeOrNow) -> std::time::SystemTime {
+    match value {
+        fuser::TimeOrNow::SpecificTime(time) => time,
+        fuser::TimeOrNow::Now => std::time::SystemTime::now(),
+    }
+}
 fn directory_attr() -> FileAttr {
     FileAttr {
         ino: INodeNo(ROOT),
@@ -269,14 +329,14 @@ fn directory_attr() -> FileAttr {
     }
 }
 
-fn file_attr(size: u64) -> FileAttr {
+fn file_attr(size: u64, timestamps: &FileTimestamps) -> FileAttr {
     FileAttr {
         ino: INodeNo(FILE),
         size,
         blocks: size.div_ceil(512),
-        atime: UNIX_EPOCH,
-        mtime: UNIX_EPOCH,
-        ctime: UNIX_EPOCH,
+        atime: timestamps.atime,
+        mtime: timestamps.mtime,
+        ctime: timestamps.ctime,
         crtime: UNIX_EPOCH,
         kind: FileType::RegularFile,
         perm: 0o644,
@@ -424,5 +484,27 @@ fn main() {
     if let Err(error) = fuser::mount(filesystem, mountpoint, &config) {
         eprintln!("Failed to mount QuantumVault filesystem: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+
+    #[test]
+    fn specific_timestamp_is_preserved() {
+        let expected = std::time::UNIX_EPOCH + Duration::from_secs(1234);
+        let actual = resolve_timestamp(fuser::TimeOrNow::SpecificTime(expected));
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn now_timestamp_is_current() {
+        let before = std::time::SystemTime::now();
+        let actual = resolve_timestamp(fuser::TimeOrNow::Now);
+        let after = std::time::SystemTime::now();
+
+        assert!(actual >= before);
+        assert!(actual <= after);
     }
 }
