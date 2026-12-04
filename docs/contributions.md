@@ -6,52 +6,71 @@ Name: Garima Verma
 
 Project: QuantumVault – Post-Quantum Cryptography (PQC) Local Filesystem
 
+Working branch: `garima11`
+
 ## 2. Development Contributions
 
-The following work was completed as part of the project development:
+### A. Cryptographic Implementation
 
-### Documentation
-- Created project architecture documentation.
-- Maintained the development log.
+- Worked on C-based ML-KEM-768 key establishment using OpenSSL.
+- Implemented and tested AES-256-GCM encryption and decryption.
+- Integrated ML-KEM-768, HKDF-SHA256 and AES-256-GCM.
+- Developed reusable cryptographic library functionality.
+- Integrated the C cryptographic engine with Rust through FFI.
+- Implemented ML-DSA signing and signature verification.
+- Tested signature verification and tamper detection.
+
+### B. Rust/FUSE Filesystem
+
+- Developed a Rust-based virtual filesystem using the FUSE interface.
+- Implemented lookup, attribute retrieval, directory listing, file opening, reading, writing, creation and resizing operations.
+- Integrated encrypted storage with the filesystem.
+- Implemented persistent encrypted file save and load operations.
+- Added signed-file validation before decryption.
+- Added support for migration from the older QVLT encrypted-file format.
+
+### C. Key Management and Security
+
+- Implemented vault initialization and key-generation CLI functionality.
+- Worked on password-protected private-key storage and encryption.
+- Used zeroizing buffers for sensitive password and secret data.
+- Implemented restrictive permissions for encrypted storage files.
+- Added automated tests for wrong passwords, tampering and invalid storage contents.
+
+### D. Testing and Validation
+
+The Rust test suite contains seven tests covering:
+
+- C/Rust encryption and decryption round-trip, including wrong-password rejection.
+- ML-DSA signature verification and tamper detection.
+- Encrypted storage save/load round-trip and file permissions.
+- Repeated-save replacement.
+- Legacy encrypted-file migration.
+- Storage wrong-password rejection.
+- Storage tampering and invalid-header rejection.
+
+Latest recorded test result: 7 passed, 0 failed.
+
+### E. Documentation and Repository Management
+
+- Maintained the README and project architecture documentation.
 - Prepared Week 1 and Week 2 progress records.
-- Documented the cryptographic design and implementation.
-- Documented the Rust/FUSE filesystem.
-- Recorded testing procedures and results.
-- Documented implementation limitations and future work.
-
-### Cryptographic Implementation
-- Worked on C-based ML-KEM-768 demonstration using OpenSSL.
-- Worked on AES-256-GCM encryption and decryption demonstration.
-- Developed an integrated cryptographic demonstration combining
-  ML-KEM-768, HKDF-SHA256 and AES-256-GCM.
-- Tested successful encryption, decryption and authentication-tag
-  tamper detection.
-
-### Filesystem Implementation
-- Worked on a Rust-based FUSE virtual filesystem.
-- Implemented basic virtual file operations, including listing,
-  reading, writing and replacing file content.
-- Tested the writable filesystem prototype.
-
-### Repository Management
-- Worked on the project Git branch.
-- Maintained project files and documentation.
-- Created and pushed project commits.
+- Maintained cryptography, FUSE, testing and development documentation.
+- Recorded project limitations and future work.
+- Maintained the `garima11` Git branch and pushed implementation and documentation commits.
 - Configured SSH-based Git commit signing.
 
-## 3. Work Not Yet Completed
+## 3. Remaining Work and Limitations
 
-The following tasks remain future development work:
-- Integration of the Rust filesystem with the C cryptographic engine.
-- Transparent encryption and decryption of filesystem data.
-- Persistent encrypted storage.
-- ML-DSA digital signature implementation.
-- Complete secure key management.
+Further development and validation should follow the requirements in
+`docs/limitations_and_future_work.md`.
+
+The current implementation is a prototype. Successful unit tests do not
+by themselves establish production readiness or a complete security audit.
 
 ## 4. Contribution Summary
 
-The contributions establish separate working prototypes for
-post-quantum cryptographic operations and a writable FUSE filesystem,
-along with project documentation and repository maintenance.
-
-A complete encrypted virtual filesystem remains a future development goal.
+The recorded work covers post-quantum key establishment, authenticated
+encryption, C/Rust integration, a Rust/FUSE filesystem, signed encrypted
+storage, password-protected key handling, CLI functionality, automated
+tests and project documentation.
