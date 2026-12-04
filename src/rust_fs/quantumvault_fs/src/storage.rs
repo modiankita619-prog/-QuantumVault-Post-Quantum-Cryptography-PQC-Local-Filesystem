@@ -1,11 +1,11 @@
 use crate::ffi;
 use std::os::unix::fs::OpenOptionsExt;
-use zeroize::Zeroizing;
 use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::PathBuf,
 };
+use zeroize::Zeroizing;
 
 const SIGNED_MAGIC: &[u8; 4] = b"QVS1";
 const HEADER_LEN: usize = 8;
@@ -30,7 +30,6 @@ impl EncryptedStorage {
             return Ok(Vec::new());
         }
 
-
         let stored = fs::read(&self.data_path).map_err(|e| e.to_string())?;
 
         // Support older encrypted files. AES-GCM authentication must succeed
@@ -45,10 +44,11 @@ impl EncryptedStorage {
             return Err("Invalid QuantumVault signed-file format".to_string());
         }
 
-        let signature_len =
-            u32::from_be_bytes(stored[4..8].try_into().map_err(|_| {
-                "Invalid signature length".to_string()
-            })?) as usize;
+        let signature_len = u32::from_be_bytes(
+            stored[4..8]
+                .try_into()
+                .map_err(|_| "Invalid signature length".to_string())?,
+        ) as usize;
 
         let signature_end = HEADER_LEN
             .checked_add(signature_len)
@@ -75,16 +75,13 @@ impl EncryptedStorage {
     }
 
     pub fn save(&self, plaintext: &[u8]) -> Result<(), String> {
-
         let encrypted = ffi::encrypt(&self.key_path, plaintext)?;
         let signature = ffi::sign(&self.key_path, self.password.as_slice(), &encrypted)?;
 
-        let signature_len = u32::try_from(signature.len())
-            .map_err(|_| "Signature is too large".to_string())?;
+        let signature_len =
+            u32::try_from(signature.len()).map_err(|_| "Signature is too large".to_string())?;
 
-        let mut stored = Vec::with_capacity(
-            HEADER_LEN + signature.len() + encrypted.len(),
-        );
+        let mut stored = Vec::with_capacity(HEADER_LEN + signature.len() + encrypted.len());
 
         stored.extend_from_slice(SIGNED_MAGIC);
         stored.extend_from_slice(&signature_len.to_be_bytes());
@@ -92,10 +89,7 @@ impl EncryptedStorage {
         stored.extend_from_slice(&encrypted);
 
         let parent = self.data_path.parent().ok_or("Invalid storage path")?;
-        let temporary = parent.join(format!(
-            "hello.txt.qvlt.{}.tmp",
-            std::process::id()
-        ));
+        let temporary = parent.join(format!("hello.txt.qvlt.{}.tmp", std::process::id()));
 
         let mut file = OpenOptions::new()
             .write(true)
@@ -178,8 +172,8 @@ mod tests {
         let loaded = storage.load().expect("Storage load failed");
         assert_eq!(loaded, original);
 
-        let metadata = fs::metadata(&storage.data_path)
-            .expect("Could not read encrypted file metadata");
+        let metadata =
+            fs::metadata(&storage.data_path).expect("Could not read encrypted file metadata");
 
         assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
 
@@ -190,14 +184,13 @@ mod tests {
     #[test]
     fn storage_rejects_wrong_password() {
         let (temporary, storage) = setup();
-        storage.save(b"Password protection test")
+        storage
+            .save(b"Password protection test")
             .expect("Storage save failed");
 
-        let wrong_password_storage = EncryptedStorage::new(
-            temporary.0.clone(),
-            b"Wrong-Password".to_vec(),
-        )
-        .expect("Could not initialize wrong-password storage");
+        let wrong_password_storage =
+            EncryptedStorage::new(temporary.0.clone(), b"Wrong-Password".to_vec())
+                .expect("Could not initialize wrong-password storage");
 
         assert!(
             wrong_password_storage.load().is_err(),
@@ -210,25 +203,23 @@ mod tests {
     #[test]
     fn storage_rejects_tampering_and_invalid_header() {
         let (_temporary, storage) = setup();
-        storage.save(b"Tamper detection test")
+        storage
+            .save(b"Tamper detection test")
             .expect("Storage save failed");
 
-        let mut stored = fs::read(&storage.data_path)
-            .expect("Could not read stored file");
+        let mut stored = fs::read(&storage.data_path).expect("Could not read stored file");
 
         let last = stored.len() - 1;
         stored[last] ^= 1;
 
-        fs::write(&storage.data_path, &stored)
-            .expect("Could not write tampered file");
+        fs::write(&storage.data_path, &stored).expect("Could not write tampered file");
 
         assert!(
             storage.load().is_err(),
             "Tampered storage data was incorrectly accepted"
         );
 
-        fs::write(&storage.data_path, b"INVALID")
-            .expect("Could not write invalid header");
+        fs::write(&storage.data_path, b"INVALID").expect("Could not write invalid header");
 
         assert!(
             storage.load().is_err(),

@@ -1,8 +1,16 @@
 use std::{ffi::CString, os::raw::c_char, path::Path, ptr, slice};
 
 unsafe extern "C" {
-    fn qv_generate_keypair(key_directory: *const c_char, password: *const u8, password_len: usize) -> i32;
-    fn qv_generate_signing_keypair(key_directory: *const c_char, password: *const u8, password_len: usize) -> i32;
+    fn qv_generate_keypair(
+        key_directory: *const c_char,
+        password: *const u8,
+        password_len: usize,
+    ) -> i32;
+    fn qv_generate_signing_keypair(
+        key_directory: *const c_char,
+        password: *const u8,
+        password_len: usize,
+    ) -> i32;
 
     fn qv_sign_data(
         key_directory: *const c_char,
@@ -54,7 +62,8 @@ fn key_directory_cstring(path: &Path) -> Result<CString, String> {
 pub fn generate_keypair(key_directory: &Path, password: &[u8]) -> Result<(), String> {
     let directory = key_directory_cstring(key_directory)?;
 
-    let result = unsafe { qv_generate_keypair(directory.as_ptr(), password.as_ptr(), password.len()) };
+    let result =
+        unsafe { qv_generate_keypair(directory.as_ptr(), password.as_ptr(), password.len()) };
 
     if result == 1 {
         Ok(())
@@ -65,7 +74,9 @@ pub fn generate_keypair(key_directory: &Path, password: &[u8]) -> Result<(), Str
 
 pub fn generate_signing_keypair(key_directory: &Path, password: &[u8]) -> Result<(), String> {
     let directory = key_directory_cstring(key_directory)?;
-    let result = unsafe { qv_generate_signing_keypair(directory.as_ptr(), password.as_ptr(), password.len()) };
+    let result = unsafe {
+        qv_generate_signing_keypair(directory.as_ptr(), password.as_ptr(), password.len())
+    };
 
     if result == 1 {
         Ok(())
@@ -104,11 +115,7 @@ pub fn sign(key_directory: &Path, password: &[u8], data: &[u8]) -> Result<Vec<u8
     Ok(signed)
 }
 
-pub fn verify_signature(
-    key_directory: &Path,
-    data: &[u8],
-    signature: &[u8],
-) -> Result<(), String> {
+pub fn verify_signature(key_directory: &Path, data: &[u8], signature: &[u8]) -> Result<(), String> {
     let directory = key_directory_cstring(key_directory)?;
 
     let result = unsafe {
@@ -202,10 +209,8 @@ mod tests {
     impl TestDirectory {
         fn new() -> Self {
             let id = TEST_ID.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "quantumvault-ffi-test-{}-{id}",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("quantumvault-ffi-test-{}-{id}", std::process::id()));
             fs::create_dir_all(&path).expect("Could not create temporary test directory");
             Self(path)
         }
@@ -228,13 +233,11 @@ mod tests {
         let temporary = TestDirectory::new();
         let key_directory = temporary.path();
 
-        generate_keypair(key_directory, TEST_PASSWORD)
-            .expect("ML-KEM key generation failed");
+        generate_keypair(key_directory, TEST_PASSWORD).expect("ML-KEM key generation failed");
 
         let original = b"QuantumVault Rust-C FFI integration test";
 
-        let encrypted = encrypt(key_directory, original)
-            .expect("Encryption through C failed");
+        let encrypted = encrypt(key_directory, original).expect("Encryption through C failed");
 
         assert_ne!(encrypted, original);
 
@@ -262,8 +265,7 @@ mod tests {
 
         let message = b"QuantumVault ML-DSA password protection test";
 
-        let signature = sign(key_directory, TEST_PASSWORD, message)
-            .expect("ML-DSA signing failed");
+        let signature = sign(key_directory, TEST_PASSWORD, message).expect("ML-DSA signing failed");
 
         assert!(!signature.is_empty());
 

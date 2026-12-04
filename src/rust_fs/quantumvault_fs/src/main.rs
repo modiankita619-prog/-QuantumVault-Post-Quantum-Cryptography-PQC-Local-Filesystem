@@ -291,8 +291,7 @@ fn file_attr(size: u64) -> FileAttr {
 
 fn prompt_vault_password(confirm: bool) -> Result<Zeroizing<Vec<u8>>, String> {
     let first = Zeroizing::new(
-        rpassword::prompt_password("Enter vault password: ")
-            .map_err(|e| e.to_string())?
+        rpassword::prompt_password("Enter vault password: ").map_err(|e| e.to_string())?,
     );
 
     if first.is_empty() {
@@ -301,8 +300,7 @@ fn prompt_vault_password(confirm: bool) -> Result<Zeroizing<Vec<u8>>, String> {
 
     if confirm {
         let second = Zeroizing::new(
-            rpassword::prompt_password("Confirm vault password: ")
-                .map_err(|e| e.to_string())?
+            rpassword::prompt_password("Confirm vault password: ").map_err(|e| e.to_string())?,
         );
 
         if *first != *second {
@@ -324,7 +322,8 @@ fn run_cli() -> Result<bool, String> {
         return Ok(false);
     }
 
-    let directory = args.next()
+    let directory = args
+        .next()
         .map(std::path::PathBuf::from)
         .ok_or_else(|| format!("Usage: quantumvault_fs {} <vault-directory>", command))?;
 
@@ -345,7 +344,10 @@ fn run_cli() -> Result<bool, String> {
         .map_err(|e| e.to_string())?;
 
     if command == "init" {
-        println!("QuantumVault directories initialized at {}", directory.display());
+        println!(
+            "QuantumVault directories initialized at {}",
+            directory.display()
+        );
         return Ok(true);
     }
 
@@ -370,7 +372,7 @@ fn run_cli() -> Result<bool, String> {
 fn main() {
     match run_cli() {
         Ok(true) => return,
-        Ok(false) => {},
+        Ok(false) => {}
         Err(error) => {
             eprintln!("QuantumVault CLI error: {error}");
             std::process::exit(1);
@@ -378,14 +380,17 @@ fn main() {
     }
 
     let mut args = std::env::args_os().skip(1);
-    let command = args.next().expect("Usage: quantumvault_fs mount <vault-directory> <mountpoint>");
+    let command = args
+        .next()
+        .expect("Usage: quantumvault_fs mount <vault-directory> <mountpoint>");
 
     if command != "mount" {
         eprintln!("Usage: quantumvault_fs mount <vault-directory> <mountpoint>");
         std::process::exit(1);
     }
 
-    let directory = args.next()
+    let directory = args
+        .next()
         .map(std::path::PathBuf::from)
         .expect("Missing vault directory");
     let mountpoint = args.next().expect("Missing mountpoint");
