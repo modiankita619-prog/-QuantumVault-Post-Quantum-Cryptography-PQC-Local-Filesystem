@@ -235,7 +235,10 @@ impl Filesystem for QuantumVaultFS {
         }
 
         let mut content = self.content.lock().unwrap();
-        let start = offset as usize;
+        let Ok(start) = usize::try_from(offset) else {
+            reply.error(Errno::EIO);
+            return;
+        };
 
         let Some(end) = start.checked_add(data.len()) else {
             reply.error(Errno::EIO);
