@@ -4,11 +4,13 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
 };
 use zeroize::Zeroizing;
 
 const SIGNED_MAGIC: &[u8; 4] = b"QVS1";
 const HEADER_LEN: usize = 8;
+static TEMP_FILE_ID: AtomicU64 = AtomicU64::new(0);
 
 pub struct EncryptedStorage {
     data_path: PathBuf,
@@ -89,14 +91,22 @@ impl EncryptedStorage {
         stored.extend_from_slice(&encrypted);
 
         let parent = self.data_path.parent().ok_or("Invalid storage path")?;
-        let temporary = parent.join(format!("hello.txt.qvlt.{}.tmp", std::process::id()));
+        let (temporary, mut file) = loop {
+            let id = TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
+            let candidate =
+                parent.join(format!("hello.txt.qvlt.{}.{}.tmp", std::process::id(), id));
 
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)
-            .map_err(|e| e.to_string())?;
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&candidate)
+            {
+                Ok(file) => break (candidate, file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        };
 
         let result = (|| {
             file.write_all(&stored)?;
