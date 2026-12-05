@@ -107,7 +107,7 @@ static int qv_encrypt_private_key(
     int encrypted_len = 0;
     int final_len = 0;
     size_t total_len = 0;
-    int result = 0;
+int result = 0;
 
     if (!private_key || !password || password_len == 0 ||
         password_len > QVPK_MAX_PASSWORD_LEN ||
@@ -412,6 +412,8 @@ int qv_generate_keypair(
     FILE *private_file = NULL;
     FILE *public_file = NULL;
     int result = 0;
+    int private_created = 0;
+    int public_created = 0;
 
     if (!key_directory || !*key_directory || !password ||
         password_len == 0 || password_len > QVPK_MAX_PASSWORD_LEN)
@@ -452,11 +454,12 @@ int qv_generate_keypair(
     int private_fd = open(private_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (private_fd < 0)
         goto cleanup;
+private_created = 1;
 
     private_file = fdopen(private_fd, "wb");
     if (!private_file) {
         close(private_fd);
-        unlink(private_path);
+        
         goto cleanup;
     }
 
@@ -474,13 +477,14 @@ int qv_generate_keypair(
     int public_fd = open(public_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (public_fd < 0)
         goto cleanup;
+public_created = 1;
 
     public_file = fdopen(public_fd, "wb");
-    if (!public_file) {
-        close(public_fd);
-        unlink(public_path);
-        goto cleanup;
-    }
+if (!public_file) {
+    close(public_fd);
+    goto cleanup;
+}
+  
 
     if (!PEM_write_PUBKEY(public_file, key) ||
         fflush(public_file) != 0 || fsync(fileno(public_file)) != 0)
@@ -500,9 +504,12 @@ cleanup:
     if (public_file)
         fclose(public_file);
     if (!result) {
+    if (private_created)
         unlink(private_path);
+
+    if (public_created)
         unlink(public_path);
-    }
+}
     if (encrypted_private)
         OPENSSL_clear_free(encrypted_private, encrypted_len);
     EVP_PKEY_free(key);
