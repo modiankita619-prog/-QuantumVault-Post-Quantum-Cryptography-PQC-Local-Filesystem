@@ -437,20 +437,27 @@ fn main() {
     }
 
     let mut args = std::env::args_os().skip(1);
-    let command = args
-        .next()
-        .expect("Usage: quantumvault_fs mount <vault-directory> <mountpoint>");
+    let Some(command) = args.next() else {
+        eprintln!("Usage: quantumvault_fs mount <vault-directory> <mountpoint>");
+        std::process::exit(1);
+    };
 
     if command != "mount" {
         eprintln!("Usage: quantumvault_fs mount <vault-directory> <mountpoint>");
         std::process::exit(1);
     }
 
-    let directory = args
-        .next()
-        .map(std::path::PathBuf::from)
-        .expect("Missing vault directory");
-    let mountpoint = args.next().expect("Missing mountpoint");
+    let Some(directory) = args.next().map(std::path::PathBuf::from) else {
+        eprintln!("Missing vault directory");
+        eprintln!("Usage: quantumvault_fs mount <vault-directory> <mountpoint>");
+        std::process::exit(1);
+    };
+
+    let Some(mountpoint) = args.next() else {
+        eprintln!("Missing mountpoint");
+        eprintln!("Usage: quantumvault_fs mount <vault-directory> <mountpoint>");
+        std::process::exit(1);
+    };
 
     if args.next().is_some() {
         eprintln!("Too many arguments");
