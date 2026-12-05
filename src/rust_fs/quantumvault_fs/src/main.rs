@@ -195,17 +195,14 @@ impl Filesystem for QuantumVaultFS {
             return;
         }
 
-        let content = match self.storage.load() {
-            Ok(data) => data,
-            Err(_) => {
-                reply.error(Errno::EIO);
-                return;
-            }
-        };
+        let content = self.content.lock().unwrap();
 
         self.timestamps.lock().unwrap().atime = std::time::SystemTime::now();
 
-        let start = offset as usize;
+        let Ok(start) = usize::try_from(offset) else {
+            reply.error(Errno::EIO);
+            return;
+        };
 
         if start >= content.len() {
             reply.data(&[]);
