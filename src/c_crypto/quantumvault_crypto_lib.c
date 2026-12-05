@@ -1105,11 +1105,13 @@ int qv_verify_signature(const char *key_directory,
     EVP_MD_CTX *ctx = NULL;
     int result = 0;
 
-    if (!key_directory || (!data && data_len != 0) ||
+    if (!key_directory || !*key_directory || (!data && data_len != 0) ||
         !signature || signature_len == 0)
         return 0;
 
-    if (snprintf(path, sizeof(path), "%s/mldsa_public.pem", key_directory) >= (int)sizeof(path))
+
+    int path_len = snprintf(path, sizeof(path), "%s/mldsa_public.pem", key_directory);
+    if (path_len < 0 || (size_t)path_len >= sizeof(path))
         return 0;
 
     file = fopen(path, "rb");
