@@ -378,6 +378,30 @@ fn run_cli() -> Result<bool, String> {
     };
 
     let command = command.to_string_lossy().to_string();
+
+    if command == "unmount" {
+        let mountpoint = args
+            .next()
+            .ok_or_else(|| "Usage: quantumvault_fs unmount <mountpoint>".to_string())?;
+
+        if args.next().is_some() {
+            return Err("Too many arguments".to_string());
+        }
+
+        let status = std::process::Command::new("fusermount3")
+            .arg("-u")
+            .arg(mountpoint)
+            .status()
+            .map_err(|e| format!("Failed to run fusermount3: {e}"))?;
+
+        if !status.success() {
+            return Err("Failed to unmount QuantumVault filesystem".to_string());
+        }
+
+        println!("QuantumVault filesystem unmounted successfully.");
+        return Ok(true);
+    }
+
     if command != "init" && command != "keygen" {
         return Ok(false);
     }
