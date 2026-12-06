@@ -7,8 +7,10 @@ use fuser::{
     ReplyEntry, ReplyOpen, ReplyWrite, Request, WriteFlags,
 };
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     os::unix::fs::PermissionsExt,
+    path::PathBuf,
     sync::Mutex,
     time::{Duration, UNIX_EPOCH},
 };
@@ -36,49 +38,125 @@ impl FileTimestamps {
 }
 
 struct QuantumVaultFS {
-    content: Mutex<Zeroizing<Vec<u8>>>,
+    state: Mutex<VaultState>,
+    base: PathBuf,
+    password: Zeroizing<Vec<u8>>,
+}
+
+struct VaultFile {
+    name: String,
+    content: Zeroizing<Vec<u8>>,
     storage: storage::EncryptedStorage,
-    timestamps: Mutex<FileTimestamps>,
+    timestamps: FileTimestamps,
+}
+
+struct VaultState {
+    files: HashMap<u64, VaultFile>,
+    names: HashMap<String, u64>,
+    next_inode: u64,
 }
 
 impl QuantumVaultFS {
-    fn new(base: std::path::PathBuf, password: Zeroizing<Vec<u8>>) -> Result<Self, String> {
-        let storage = storage::EncryptedStorage::new(base, password)?;
-        let content = storage.load()?;
+    fn new(base: PathBuf, password: Zeroizing<Vec<u8>>) -> Result<Self, String> {
+        let mut names = storage::EncryptedStorage::list_files(&base)?;
+
+        if !names.iter().any(|name| name == "hello.txt") {
+            names.push("hello.txt".to_string());
+        }
+
+        names.sort();
+        names.dedup();
+
+        let mut files = HashMap::new();
+        let mut name_to_inode = HashMap::new();
+        let mut next_inode = FILE;
+
+        for name in names {
+            let file_storage = storage::EncryptedStorage::for_file(
+                base.clone(),
+                &name,
+                Zeroizing::new(password.to_vec()),
+            )?;
+
+            let content = file_storage.load()?;
+            let inode = next_inode;
+
+            next_inode = next_inode
+                .checked_add(1)
+                .ok_or_else(|| "Vault inode limit reached".to_string())?;
+
+            name_to_inode.insert(name.clone(), inode);
+            files.insert(
+                inode,
+                VaultFile {
+                    name,
+                    content,
+                    storage: file_storage,
+                    timestamps: FileTimestamps::new(),
+                },
+            );
+        }
 
         Ok(Self {
-            content: Mutex::new(content),
-            storage,
-            timestamps: Mutex::new(FileTimestamps::new()),
+            state: Mutex::new(VaultState {
+                files,
+                names: name_to_inode,
+                next_inode,
+            }),
+            base,
+            password,
         })
     }
 }
 
 impl Filesystem for QuantumVaultFS {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        if parent == INodeNo(ROOT) && name == OsStr::new("hello.txt") {
-            let content = self.content.lock().unwrap();
-            let timestamps = self.timestamps.lock().unwrap();
-            reply.entry(
-                &TTL,
-                &file_attr(content.len() as u64, &timestamps),
-                Generation(0),
-            );
-        } else {
+        if parent != INodeNo(ROOT) {
             reply.error(Errno::ENOENT);
+            return;
         }
+
+        let Some(name) = name.to_str() else {
+            reply.error(Errno::EINVAL);
+            return;
+        };
+
+        let state = self.state.lock().unwrap();
+
+        let Some(inode) = state.names.get(name) else {
+            reply.error(Errno::ENOENT);
+            return;
+        };
+
+        let Some(file) = state.files.get(inode) else {
+            reply.error(Errno::ENOENT);
+            return;
+        };
+
+        reply.entry(
+            &TTL,
+            &file_attr(INodeNo(*inode), file.content.len() as u64, &file.timestamps),
+            Generation(0),
+        );
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
-        match ino.0 {
-            ROOT => reply.attr(&TTL, &directory_attr()),
-            FILE => {
-                let content = self.content.lock().unwrap();
-                let timestamps = self.timestamps.lock().unwrap();
-                reply.attr(&TTL, &file_attr(content.len() as u64, &timestamps));
-            }
-            _ => reply.error(Errno::ENOENT),
+        if ino.0 == ROOT {
+            reply.attr(&TTL, &directory_attr());
+            return;
         }
+
+        let state = self.state.lock().unwrap();
+
+        let Some(file) = state.files.get(&ino.0) else {
+            reply.error(Errno::ENOENT);
+            return;
+        };
+
+        reply.attr(
+            &TTL,
+            &file_attr(ino, file.content.len() as u64, &file.timestamps),
+        );
     }
 
     fn readdir(
@@ -94,17 +172,32 @@ impl Filesystem for QuantumVaultFS {
             return;
         }
 
-        let entries = [
-            (ROOT, FileType::Directory, "."),
-            (ROOT, FileType::Directory, ".."),
-            (FILE, FileType::RegularFile, "hello.txt"),
+        let state = self.state.lock().unwrap();
+        let mut entries = vec![
+            (ROOT, FileType::Directory, ".".to_string()),
+            (ROOT, FileType::Directory, "..".to_string()),
         ];
 
-        for (i, entry) in entries.iter().enumerate().skip(offset as usize) {
-            if reply.add(INodeNo(entry.0), (i + 1) as u64, entry.1, entry.2) {
+        let mut files: Vec<_> = state
+            .names
+            .iter()
+            .map(|(name, inode)| (*inode, name.clone()))
+            .collect();
+
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+
+        entries.extend(
+            files
+                .into_iter()
+                .map(|(inode, name)| (inode, FileType::RegularFile, name)),
+        );
+
+        for (index, (inode, kind, name)) in entries.iter().enumerate().skip(offset as usize) {
+            if reply.add(INodeNo(*inode), (index + 1) as u64, *kind, name) {
                 break;
             }
         }
+
         reply.ok();
     }
 
@@ -126,54 +219,63 @@ impl Filesystem for QuantumVaultFS {
         _flags: Option<fuser::BsdFileFlags>,
         reply: ReplyAttr,
     ) {
-        if ino.0 == FILE {
-            let mut content = self.content.lock().unwrap();
-            let content_changed = size.is_some();
-            let atime_changed = atime.is_some();
-            let mtime_changed = mtime.is_some();
-
-            if let Some(new_size) = size {
-                let Ok(new_size) = usize::try_from(new_size) else {
-                    reply.error(Errno::EIO);
-                    return;
-                };
-
-                let mut updated = content.clone();
-                updated.resize(new_size, 0);
-
-                if self.storage.save(&updated).is_err() {
-                    reply.error(Errno::EIO);
-                    return;
-                }
-
-                *content = updated;
-            }
-
-            let mut timestamps = self.timestamps.lock().unwrap();
-
-            if let Some(value) = atime {
-                timestamps.atime = resolve_timestamp(value);
-            }
-
-            if let Some(value) = mtime {
-                timestamps.mtime = resolve_timestamp(value);
-            } else if content_changed {
-                timestamps.mtime = std::time::SystemTime::now();
-            }
-
-            if content_changed || atime_changed || mtime_changed {
-                timestamps.ctime = std::time::SystemTime::now();
-            }
-
-            reply.attr(&TTL, &file_attr(content.len() as u64, &timestamps));
-        } else if ino.0 == ROOT {
+        if ino.0 == ROOT {
             reply.attr(&TTL, &directory_attr());
-        } else {
-            reply.error(Errno::ENOENT);
+            return;
         }
+
+        let mut state = self.state.lock().unwrap();
+
+        let Some(file) = state.files.get_mut(&ino.0) else {
+            reply.error(Errno::ENOENT);
+            return;
+        };
+
+        let content_changed = size.is_some();
+        let atime_changed = atime.is_some();
+        let mtime_changed = mtime.is_some();
+
+        if let Some(new_size) = size {
+            let Ok(new_size) = usize::try_from(new_size) else {
+                reply.error(Errno::EIO);
+                return;
+            };
+
+            let mut updated = file.content.clone();
+            updated.resize(new_size, 0);
+
+            if file.storage.save(&updated).is_err() {
+                reply.error(Errno::EIO);
+                return;
+            }
+
+            file.content = updated;
+        }
+
+        if let Some(value) = atime {
+            file.timestamps.atime = resolve_timestamp(value);
+        }
+
+        if let Some(value) = mtime {
+            file.timestamps.mtime = resolve_timestamp(value);
+        } else if content_changed {
+            file.timestamps.mtime = std::time::SystemTime::now();
+        }
+
+        if content_changed || atime_changed || mtime_changed {
+            file.timestamps.ctime = std::time::SystemTime::now();
+        }
+
+        reply.attr(
+            &TTL,
+            &file_attr(ino, file.content.len() as u64, &file.timestamps),
+        );
     }
+
     fn open(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
-        if ino.0 == FILE {
+        let state = self.state.lock().unwrap();
+
+        if state.files.contains_key(&ino.0) {
             reply.opened(FileHandle(0), FopenFlags::empty());
         } else {
             reply.error(Errno::ENOENT);
@@ -191,31 +293,32 @@ impl Filesystem for QuantumVaultFS {
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        if ino.0 != FILE {
+        let mut state = self.state.lock().unwrap();
+
+        let Some(file) = state.files.get_mut(&ino.0) else {
             reply.error(Errno::ENOENT);
             return;
-        }
+        };
 
-        let content = self.content.lock().unwrap();
-
-        self.timestamps.lock().unwrap().atime = std::time::SystemTime::now();
+        file.timestamps.atime = std::time::SystemTime::now();
 
         let Ok(start) = usize::try_from(offset) else {
             reply.error(Errno::EIO);
             return;
         };
 
-        if start >= content.len() {
+        if start >= file.content.len() {
             reply.data(&[]);
-        } else {
-            let Some(requested_end) = start.checked_add(size as usize) else {
-                reply.error(Errno::EIO);
-                return;
-            };
-
-            let end = requested_end.min(content.len());
-            reply.data(&content[start..end]);
+            return;
         }
+
+        let Some(requested_end) = start.checked_add(size as usize) else {
+            reply.error(Errno::EIO);
+            return;
+        };
+
+        let end = requested_end.min(file.content.len());
+        reply.data(&file.content[start..end]);
     }
 
     fn write(
@@ -230,12 +333,13 @@ impl Filesystem for QuantumVaultFS {
         _lock_owner: Option<LockOwner>,
         reply: ReplyWrite,
     ) {
-        if ino.0 != FILE {
+        let mut state = self.state.lock().unwrap();
+
+        let Some(file) = state.files.get_mut(&ino.0) else {
             reply.error(Errno::ENOENT);
             return;
-        }
+        };
 
-        let mut content = self.content.lock().unwrap();
         let Ok(start) = usize::try_from(offset) else {
             reply.error(Errno::EIO);
             return;
@@ -246,28 +350,28 @@ impl Filesystem for QuantumVaultFS {
             return;
         };
 
-        let mut updated = content.clone();
+        let mut updated = file.content.clone();
 
         if updated.len() < start {
             updated.resize(start, 0);
         }
+
         if updated.len() < end {
             updated.resize(end, 0);
         }
 
         updated[start..end].copy_from_slice(data);
 
-        if self.storage.save(&updated).is_err() {
+        if file.storage.save(&updated).is_err() {
             reply.error(Errno::EIO);
             return;
         }
 
-        *content = updated;
+        file.content = updated;
 
         let now = std::time::SystemTime::now();
-        let mut timestamps = self.timestamps.lock().unwrap();
-        timestamps.mtime = now;
-        timestamps.ctime = now;
+        file.timestamps.mtime = now;
+        file.timestamps.ctime = now;
 
         reply.written(data.len() as u32);
     }
@@ -282,34 +386,87 @@ impl Filesystem for QuantumVaultFS {
         _flags: i32,
         reply: ReplyCreate,
     ) {
-        if parent == INodeNo(ROOT) && name == OsStr::new("hello.txt") {
-            if self.storage.ensure_initialized().is_err() {
+        if parent.0 != ROOT {
+            reply.error(Errno::ENOENT);
+            return;
+        }
+
+        let Some(name) = name.to_str() else {
+            reply.error(Errno::EINVAL);
+            return;
+        };
+
+        let mut state = self.state.lock().unwrap();
+
+        if state.names.contains_key(name) {
+            reply.error(Errno::EEXIST);
+            return;
+        }
+
+        let file_storage = match storage::EncryptedStorage::for_file(
+            self.base.clone(),
+            name,
+            Zeroizing::new(self.password.to_vec()),
+        ) {
+            Ok(storage) => storage,
+            Err(_) => {
+                reply.error(Errno::EINVAL);
+                return;
+            }
+        };
+
+        if file_storage.ensure_initialized().is_err() {
+            reply.error(Errno::EIO);
+            return;
+        }
+
+        let content = match file_storage.load() {
+            Ok(content) => content,
+            Err(_) => {
                 reply.error(Errno::EIO);
                 return;
             }
+        };
 
-            let content = self.content.lock().unwrap();
-            let mut timestamps = self.timestamps.lock().unwrap();
-            *timestamps = FileTimestamps::new();
+        let inode = state.next_inode;
 
-            reply.created(
-                &TTL,
-                &file_attr(content.len() as u64, &timestamps),
-                Generation(0),
-                FileHandle(0),
-                FopenFlags::empty(),
-            );
-        } else {
-            reply.error(Errno::EEXIST);
-        }
+        let Some(next_inode) = inode.checked_add(1) else {
+            reply.error(Errno::EIO);
+            return;
+        };
+
+        let timestamps = FileTimestamps::new();
+        let attr = file_attr(INodeNo(inode), content.len() as u64, &timestamps);
+
+        state.next_inode = next_inode;
+        state.names.insert(name.to_string(), inode);
+        state.files.insert(
+            inode,
+            VaultFile {
+                name: name.to_string(),
+                content,
+                storage: file_storage,
+                timestamps,
+            },
+        );
+
+        reply.created(
+            &TTL,
+            &attr,
+            Generation(0),
+            FileHandle(0),
+            FopenFlags::empty(),
+        );
     }
 }
+
 fn resolve_timestamp(value: fuser::TimeOrNow) -> std::time::SystemTime {
     match value {
         fuser::TimeOrNow::SpecificTime(time) => time,
         fuser::TimeOrNow::Now => std::time::SystemTime::now(),
     }
 }
+
 fn directory_attr() -> FileAttr {
     FileAttr {
         ino: INodeNo(ROOT),
@@ -330,9 +487,9 @@ fn directory_attr() -> FileAttr {
     }
 }
 
-fn file_attr(size: u64, timestamps: &FileTimestamps) -> FileAttr {
+fn file_attr(ino: INodeNo, size: u64, timestamps: &FileTimestamps) -> FileAttr {
     FileAttr {
-        ino: INodeNo(FILE),
+        ino,
         size,
         blocks: size.div_ceil(512),
         atime: timestamps.atime,

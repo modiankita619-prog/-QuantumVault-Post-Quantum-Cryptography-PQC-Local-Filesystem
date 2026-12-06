@@ -3,7 +3,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 use zeroize::Zeroizing;
@@ -20,11 +20,123 @@ pub struct EncryptedStorage {
 
 impl EncryptedStorage {
     pub fn new(base: PathBuf, password: Zeroizing<Vec<u8>>) -> Result<Self, String> {
+        Self::for_file(base, "hello.txt", password)
+    }
+
+    pub fn for_file(
+        base: PathBuf,
+        file_name: &str,
+        password: Zeroizing<Vec<u8>>,
+    ) -> Result<Self, String> {
+        if file_name.is_empty()
+            || file_name == "."
+            || file_name == ".."
+            || file_name.len() > 255
+            || file_name.contains('/')
+            || file_name.contains('\\')
+            || file_name.contains('\0')
+        {
+            return Err("Invalid vault filename".to_string());
+        }
+
+        let data_path = if file_name == "hello.txt" {
+            base.join("data/hello.txt.qvlt")
+        } else {
+            let encoded_name = file_name
+                .as_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+
+            base.join("data").join(format!("{encoded_name}.qvlt"))
+        };
+
         Ok(Self {
-            data_path: base.join("data/hello.txt.qvlt"),
+            data_path,
             key_path: base.join("keys"),
             password,
         })
+    }
+
+    pub fn list_files(base: &Path) -> Result<Vec<String>, String> {
+        let data_dir = base.join("data");
+        let entries = match fs::read_dir(&data_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+
+        let mut names = Vec::new();
+
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+
+            // Ignore symlinks, directories, and temporary files.
+            if !entry
+                .file_type()
+                .map_err(|error| error.to_string())?
+                .is_file()
+            {
+                continue;
+            }
+
+            let Some(stored_name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+
+            if stored_name == "hello.txt.qvlt" {
+                names.push("hello.txt".to_string());
+                continue;
+            }
+
+            let Some(encoded) = stored_name.strip_suffix(".qvlt") else {
+                continue;
+            };
+
+            if encoded.is_empty()
+                || encoded.len() % 2 != 0
+                || !encoded.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                continue;
+            }
+
+            let decoded: Result<Vec<u8>, _> = encoded
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|pair| {
+                    let pair = std::str::from_utf8(pair).map_err(|_| "Invalid encoded filename")?;
+                    u8::from_str_radix(pair, 16).map_err(|_| "Invalid encoded filename")
+                })
+                .collect();
+
+            let Ok(bytes) = decoded else {
+                continue;
+            };
+
+            let Ok(name) = String::from_utf8(bytes) else {
+                continue;
+            };
+
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name == "hello.txt"
+                || name.len() > 255
+                || name.contains('/')
+                || name.contains('\\')
+                || name.contains('\0')
+            {
+                continue;
+            }
+
+            names.push(name);
+        }
+
+        names.sort();
+        names.dedup();
+        Ok(names)
     }
 
     pub fn load(&self) -> Result<Zeroizing<Vec<u8>>, String> {
@@ -93,8 +205,14 @@ impl EncryptedStorage {
         let parent = self.data_path.parent().ok_or("Invalid storage path")?;
         let (temporary, mut file) = loop {
             let id = TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
+            let stored_name = self
+                .data_path
+                .file_name()
+                .ok_or("Invalid storage filename")?
+                .to_string_lossy();
+
             let candidate =
-                parent.join(format!("hello.txt.qvlt.{}.{}.tmp", std::process::id(), id));
+                parent.join(format!("{}.{}.{}.tmp", stored_name, std::process::id(), id));
 
             match OpenOptions::new()
                 .write(true)
@@ -233,9 +351,11 @@ mod tests {
             .save(b"Password protection test")
             .expect("Storage save failed");
 
-        let wrong_password_storage =
-            EncryptedStorage::new(temporary.0.clone(), Zeroizing::new(b"Wrong-Password".to_vec()))
-                .expect("Could not initialize wrong-password storage");
+        let wrong_password_storage = EncryptedStorage::new(
+            temporary.0.clone(),
+            Zeroizing::new(b"Wrong-Password".to_vec()),
+        )
+        .expect("Could not initialize wrong-password storage");
 
         assert!(
             wrong_password_storage.load().is_err(),
@@ -273,5 +393,74 @@ mod tests {
 
         println!("Encrypted storage tamper detection: SUCCESS");
         println!("Invalid storage header rejection: SUCCESS");
+    }
+
+    #[test]
+    fn storage_uses_separate_paths_for_different_files() {
+        let (temporary, hello) = setup();
+
+        let notes = EncryptedStorage::for_file(
+            temporary.0.clone(),
+            "notes.txt",
+            Zeroizing::new(TEST_PASSWORD.to_vec()),
+        )
+        .expect("Could not initialize notes.txt storage");
+
+        assert_eq!(hello.data_path, temporary.0.join("data/hello.txt.qvlt"));
+        assert_ne!(hello.data_path, notes.data_path);
+
+        hello.save(b"Hello file").expect("Could not save hello.txt");
+        notes.save(b"Notes file").expect("Could not save notes.txt");
+
+        assert_eq!(hello.load().unwrap().as_slice(), b"Hello file");
+        assert_eq!(notes.load().unwrap().as_slice(), b"Notes file");
+    }
+
+    #[test]
+    fn storage_discovers_valid_files_and_ignores_temporary_entries() {
+        let temporary = TestDirectory::new();
+        let data = temporary.0.join("data");
+
+        fs::write(data.join("hello.txt.qvlt"), b"legacy").unwrap();
+
+        let encoded_notes = "notes.txt"
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+
+        fs::write(data.join(format!("{encoded_notes}.qvlt")), b"notes").unwrap();
+        fs::write(data.join("temporary.qvlt.123.0.tmp"), b"temporary").unwrap();
+        fs::write(data.join("not-hex.qvlt"), b"invalid").unwrap();
+        fs::create_dir(data.join("directory.qvlt")).unwrap();
+
+        let files = EncryptedStorage::list_files(&temporary.0).expect("File discovery failed");
+
+        assert_eq!(
+            files,
+            vec!["hello.txt".to_string(), "notes.txt".to_string()]
+        );
+    }
+
+    #[test]
+    fn storage_rejects_invalid_filenames() {
+        let temporary = TestDirectory::new();
+
+        for name in [
+            "",
+            ".",
+            "..",
+            "../secret.txt",
+            "folder/file.txt",
+            "folder\\file.txt",
+        ] {
+            let result = EncryptedStorage::for_file(
+                temporary.0.clone(),
+                name,
+                Zeroizing::new(TEST_PASSWORD.to_vec()),
+            );
+
+            assert!(result.is_err(), "Unsafe filename was accepted: {name:?}");
+        }
     }
 }
