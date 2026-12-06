@@ -362,7 +362,8 @@ impl Filesystem for QuantumVaultFS {
 
         updated[start..end].copy_from_slice(data);
 
-        if file.storage.save(&updated).is_err() {
+        if let Err(error) = file.storage.save(&updated) {
+            eprintln!("QuantumVault FUSE write failed: {error}");
             reply.error(Errno::EIO);
             return;
         }
