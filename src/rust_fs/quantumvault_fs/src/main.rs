@@ -35,13 +35,13 @@ impl FileTimestamps {
 }
 
 struct QuantumVaultFS {
-    content: Mutex<Vec<u8>>,
+    content: Mutex<Zeroizing<Vec<u8>>>,
     storage: storage::EncryptedStorage,
     timestamps: Mutex<FileTimestamps>,
 }
 
 impl QuantumVaultFS {
-    fn new(base: std::path::PathBuf, password: Vec<u8>) -> Result<Self, String> {
+    fn new(base: std::path::PathBuf, password: Zeroizing<Vec<u8>>) -> Result<Self, String> {
         let storage = storage::EncryptedStorage::new(base, password)?;
         let content = storage.load()?;
 
@@ -480,7 +480,7 @@ fn main() {
         .mount_options
         .extend([MountOption::FSName("quantumvault".to_string())]);
 
-    let filesystem = match QuantumVaultFS::new(directory, password.to_vec()) {
+    let filesystem = match QuantumVaultFS::new(directory, password) {
         Ok(filesystem) => filesystem,
         Err(error) => {
             eprintln!("Failed to initialize QuantumVault filesystem: {error}");

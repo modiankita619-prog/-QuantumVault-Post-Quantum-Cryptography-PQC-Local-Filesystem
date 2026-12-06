@@ -1,4 +1,5 @@
 use std::{ffi::CString, os::raw::c_char, path::Path, ptr, slice};
+use zeroize::Zeroizing;
 
 unsafe extern "C" {
     fn qv_generate_keypair(
@@ -163,7 +164,11 @@ pub fn encrypt(key_directory: &Path, plaintext: &[u8]) -> Result<Vec<u8>, String
     Ok(encrypted)
 }
 
-pub fn decrypt(key_directory: &Path, password: &[u8], encrypted: &[u8]) -> Result<Vec<u8>, String> {
+pub fn decrypt(
+    key_directory: &Path,
+    password: &[u8],
+    encrypted: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, String> {
     let directory = key_directory_cstring(key_directory)?;
     let mut output = ptr::null_mut();
     let mut output_len = 0usize;
@@ -190,7 +195,7 @@ pub fn decrypt(key_directory: &Path, password: &[u8], encrypted: &[u8]) -> Resul
         data
     };
 
-    Ok(plaintext)
+    Ok(Zeroizing::new(plaintext))
 }
 
 #[cfg(test)]
@@ -244,7 +249,7 @@ mod tests {
         let decrypted = decrypt(key_directory, TEST_PASSWORD, &encrypted)
             .expect("Decryption with correct password failed");
 
-        assert_eq!(decrypted, original);
+        assert_eq!(decrypted.as_slice(), original);
 
         assert!(
             decrypt(key_directory, b"Wrong-Password", &encrypted).is_err(),

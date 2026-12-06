@@ -19,17 +19,17 @@ pub struct EncryptedStorage {
 }
 
 impl EncryptedStorage {
-    pub fn new(base: PathBuf, password: Vec<u8>) -> Result<Self, String> {
+    pub fn new(base: PathBuf, password: Zeroizing<Vec<u8>>) -> Result<Self, String> {
         Ok(Self {
             data_path: base.join("data/hello.txt.qvlt"),
             key_path: base.join("keys"),
-            password: Zeroizing::new(password),
+            password,
         })
     }
 
-    pub fn load(&self) -> Result<Vec<u8>, String> {
+    pub fn load(&self) -> Result<Zeroizing<Vec<u8>>, String> {
         if !self.data_path.exists() {
-            return Ok(Vec::new());
+            return Ok(Zeroizing::new(Vec::new()));
         }
 
         let stored = fs::read(&self.data_path).map_err(|e| e.to_string())?;
@@ -166,8 +166,9 @@ mod tests {
         ffi::generate_signing_keypair(&temporary.0.join("keys"), TEST_PASSWORD)
             .expect("ML-DSA key generation failed");
 
-        let storage = EncryptedStorage::new(temporary.0.clone(), TEST_PASSWORD.to_vec())
-            .expect("Storage initialization failed");
+        let storage =
+            EncryptedStorage::new(temporary.0.clone(), Zeroizing::new(TEST_PASSWORD.to_vec()))
+                .expect("Storage initialization failed");
 
         (temporary, storage)
     }
@@ -180,7 +181,7 @@ mod tests {
         storage.save(original).expect("Storage save failed");
 
         let loaded = storage.load().expect("Storage load failed");
-        assert_eq!(loaded, original);
+        assert_eq!(loaded.as_slice(), original);
 
         let metadata =
             fs::metadata(&storage.data_path).expect("Could not read encrypted file metadata");
@@ -201,7 +202,10 @@ mod tests {
             .expect("Second save failed");
 
         assert_eq!(
-            storage.load().expect("Could not load updated contents"),
+            storage
+                .load()
+                .expect("Could not load updated contents")
+                .as_slice(),
             b"updated version"
         );
     }
@@ -214,10 +218,9 @@ mod tests {
             .expect("Legacy encryption failed");
         fs::write(&storage.data_path, &legacy).expect("Could not write legacy file");
 
-        assert_eq!(
-            storage.load().expect("Legacy migration failed"),
-            storage.load().expect("Could not load migrated file")
-        );
+        let migrated_plaintext = storage.load().expect("Legacy migration failed");
+        let reloaded_plaintext = storage.load().expect("Could not load migrated file");
+        assert_eq!(migrated_plaintext.as_slice(), reloaded_plaintext.as_slice());
 
         let migrated = fs::read(&storage.data_path).expect("Could not read migrated file");
         assert!(migrated.starts_with(SIGNED_MAGIC));
@@ -231,7 +234,7 @@ mod tests {
             .expect("Storage save failed");
 
         let wrong_password_storage =
-            EncryptedStorage::new(temporary.0.clone(), b"Wrong-Password".to_vec())
+            EncryptedStorage::new(temporary.0.clone(), Zeroizing::new(b"Wrong-Password".to_vec()))
                 .expect("Could not initialize wrong-password storage");
 
         assert!(
