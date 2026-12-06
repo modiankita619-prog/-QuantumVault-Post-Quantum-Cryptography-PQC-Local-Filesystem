@@ -1,4 +1,5 @@
 mod ffi;
+mod keyd;
 mod storage;
 use fuser::{
     Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo,
@@ -399,6 +400,35 @@ fn run_cli() -> Result<bool, String> {
         }
 
         println!("QuantumVault filesystem unmounted successfully.");
+        return Ok(true);
+    }
+
+    if command == "keyd" || command == "keyd-keygen" || command == "keyd-stop" {
+        let directory = args
+            .next()
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| format!("Usage: quantumvault_fs {} <vault-directory>", command))?;
+
+        if args.next().is_some() {
+            return Err("Too many arguments".to_string());
+        }
+
+        match command.as_str() {
+            "keyd" => keyd::run_daemon(&directory)?,
+            "keyd-keygen" => {
+                let password = prompt_vault_password(true)?;
+                keyd::request_keygen(&directory, password.as_slice())?;
+                println!("ML-KEM-768 key pair generated.");
+                println!("ML-DSA key pair generated.");
+                println!("Key generation completed through the QuantumVault daemon.");
+            }
+            "keyd-stop" => {
+                keyd::request_stop(&directory)?;
+                println!("QuantumVault Key Management Daemon stopped.");
+            }
+            _ => unreachable!(),
+        }
+
         return Ok(true);
     }
 
