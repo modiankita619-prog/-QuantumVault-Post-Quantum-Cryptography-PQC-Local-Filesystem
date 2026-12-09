@@ -293,4 +293,13 @@ mod tests {
         println!("ML-DSA password-protected signing: SUCCESS");
         println!("Signature tamper detection: SUCCESS");
     }
+    #[test]
+    fn key_directory_rejects_null_byte() {
+        let invalid_path = Path::new("quantumvault\0keys");
+        let result = key_directory_cstring(invalid_path);
+        assert!(
+            result.is_err(),
+            "Key directory containing a null byte was accepted"
+        );
+    }
 }
