@@ -1,0 +1,44 @@
+# Week 3: Digital signatures (ML-DSA / Dilithium) and verified decryption
+
+## What was added
+
+- `c_demo/qv_sign.c/.h`: ML-DSA-65 (the NIST-standardized form of CRYSTALS-Dilithium) keygen, sign and verify using liboqs.
+- `c_demo/dsa_demo.c`: standalone demo that signs a message, verifies it, and shows that a modified message or signature is rejected.
+- `quantumvault/src/sign.rs`: safe Rust wrapper for the signature functions, plus helpers that build the signed message and split a stored file into blob and signature.
+- `quantumvault/src/vaultfs.rs` (updated): every save is encrypted and then signed. Every open verifies the signature first and decrypts only if it is valid.
+- `quantumvault/src/main.rs` (updated): `keygen` now creates both an encryption keypair and a signing keypair, and a new `verify` command checks all stored files without mounting.
+- `quantumvault/build.rs` (updated): also compiles `qv_sign.c`.
+
+## Stored file format
+
+    [ KEM ciphertext (1088 B) | nonce (12 B) | GCM tag (16 B) | encrypted data | ML-DSA-65 signature ]
+
+The signature covers the file name, a zero byte and the encrypted blob (everything before the signature). Binding the name means an attacker cannot swap two valid files on disk. The signature is checked before decryption, so tampering is caught even before the AES-GCM tag is evaluated. Renaming a file inside the vault verifies it under the old name and signs it again under the new one.
+
+## Build and test
+
+    bash scripts/07_run_dsa_demo.sh      # C demo: sign / verify / tamper
+    bash scripts/05_build_week2.sh       # unit tests (now including sign.rs) + release build
+    bash scripts/08_test_signatures.sh   # automated vault checks with attacks
+
+Use a new key folder and a new data folder for Week 3. Keys and vault data created in Week 2 do not contain signatures, so the Week 3 vault will not open them.
+
+## Manual use
+
+    cd quantumvault
+    ./target/release/quantumvault keygen ~/.qv3-keys
+    ./target/release/quantumvault mount ~/.qv3-keys ~/vault3-data ~/vault3-mnt
+
+In a second terminal:
+
+    echo "TOP SECRET BLUEPRINT v1" > ~/vault3-mnt/blueprint.txt
+    cat ~/vault3-mnt/blueprint.txt
+    fusermount3 -u ~/vault3-mnt
+    ./target/release/quantumvault verify ~/.qv3-keys ~/vault3-data
+
+## Known limitations
+
+- Only the signer's own key pair is trusted. Signing and decryption keys are still stored unprotected in the key folder (Week 4 adds a master password, `mlock` and `explicit_bzero`).
+- An attacker who can roll back the whole backing folder to an older copy can restore an older, validly signed version of a file.
+- Flat namespace, visible file names and whole-file encryption remain as in Week 2.
+- A crash during a save leaves either the old or the new complete file, because writes go through a temporary file and an atomic rename.
