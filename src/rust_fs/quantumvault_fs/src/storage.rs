@@ -230,6 +230,7 @@ impl EncryptedStorage {
             file.write_all(&stored)?;
             file.sync_all()?;
             fs::rename(&temporary, &self.data_path)?;
+            fs::File::open(parent)?.sync_all()?;
             Ok::<(), std::io::Error>(())
         })();
 
