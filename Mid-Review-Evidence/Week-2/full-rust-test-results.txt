@@ -1,0 +1,38 @@
+warning: field `name` is never read
+  --> src/main.rs:47:5
+   |
+46 | struct VaultFile {
+   |        --------- field in this struct
+47 |     name: String,
+   |     ^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `quantumvault_fs` (bin "quantumvault_fs" test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+     Running unittests src/main.rs (target/debug/deps/quantumvault_fs-04156b728195ccab)
+
+running 12 tests
+test storage::tests::storage_discovers_valid_files_and_ignores_temporary_entries ... ok
+test storage::tests::storage_rejects_invalid_filenames ... ok
+ML-DSA password-protected signing: SUCCESS
+Signature tamper detection: SUCCESS
+test ffi::tests::mldsa_signature_and_tamper_detection ... ok
+ML-KEM password-protected encryption roundtrip: SUCCESS
+Wrong-password rejection: SUCCESS
+test ffi::tests::rust_c_encryption_roundtrip_and_wrong_password ... ok
+Encrypted storage tamper detection: SUCCESS
+Invalid storage header rejection: SUCCESS
+test storage::tests::storage_rejects_tampering_and_invalid_header ... ok
+test storage::tests::storage_load_migrates_legacy_encrypted_file ... ok
+Encrypted storage wrong-password rejection: SUCCESS
+test storage::tests::storage_rejects_wrong_password ... ok
+test timestamp_tests::now_timestamp_is_current ... ok
+test timestamp_tests::specific_timestamp_is_preserved ... ok
+Encrypted storage save/load roundtrip: SUCCESS
+Encrypted storage file permissions (600): SUCCESS
+test storage::tests::storage_save_load_roundtrip_and_permissions ... ok
+test storage::tests::storage_repeated_save_replaces_previous_contents ... ok
+test storage::tests::storage_uses_separate_paths_for_different_files ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.22s

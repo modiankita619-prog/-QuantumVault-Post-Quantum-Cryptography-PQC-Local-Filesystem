@@ -1,0 +1,20 @@
+warning: field `name` is never read
+  --> src/main.rs:47:5
+   |
+46 | struct VaultFile {
+   |        --------- field in this struct
+47 |     name: String,
+   |     ^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated function `new` is never used
+  --> src/storage.rs:22:12
+   |
+21 | impl EncryptedStorage {
+   | --------------------- associated function in this implementation
+22 |     pub fn new(base: PathBuf, password: Zeroizing<Vec<u8>>) -> Result<Self, String> {
+   |            ^^^
+
+warning: `quantumvault_fs` (bin "quantumvault_fs") generated 2 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.26s

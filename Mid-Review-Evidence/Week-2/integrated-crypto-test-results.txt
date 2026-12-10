@@ -1,0 +1,6 @@
+ML-KEM-768 shared secret: SUCCESS
+HKDF-SHA256 AES key derivation: SUCCESS
+AES-256-GCM encryption: SUCCESS
+AES-256-GCM authentication: SUCCESS
+Decrypted message: QuantumVault integrated post-quantum encryption test
+AES-256-GCM tamper detection: SUCCESS (modified tag rejected)
