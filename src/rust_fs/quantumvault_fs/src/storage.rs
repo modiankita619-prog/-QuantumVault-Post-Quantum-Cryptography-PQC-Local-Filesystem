@@ -312,6 +312,22 @@ mod tests {
     }
 
     #[test]
+    fn storage_empty_file_roundtrip() {
+        let (_directory, storage) = setup();
+
+        storage.save(b"").expect("Could not save empty content");
+
+        let stored = fs::read(&storage.data_path).expect("Could not read encrypted empty file");
+        assert!(stored.starts_with(SIGNED_MAGIC));
+
+        let loaded = storage.load().expect("Could not load empty content");
+        assert!(
+            loaded.is_empty(),
+            "Empty content changed during encryption/decryption"
+        );
+    }
+
+    #[test]
     fn storage_repeated_save_replaces_previous_contents() {
         let (_directory, storage) = setup();
 
