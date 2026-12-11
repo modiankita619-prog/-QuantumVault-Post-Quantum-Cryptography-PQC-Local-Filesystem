@@ -139,16 +139,41 @@ Commit: `ea9f975` – Test migration of legacy encrypted storage files
 
 ## Current Validation Status
 
-The latest recorded Rust test run completed with:
+The latest full Rust test run after liboqs Rust FFI integration completed with:
 
-- 9 tests passed.
+- 16 tests passed.
 - 0 tests failed.
-- Rust formatting applied before the test run.
+- Rust formatting applied.
+- ML-KEM-768 encryption/decryption integration tests passed.
+- ML-DSA-65 signing and verification integration tests passed.
 
 The Git branch `garima11` was confirmed synchronized with `origin/garima11`
-after the latest implementation commits.
+at commit `dcb8c93`.
+
+The liboqs backend still requires end-to-end validation through the mounted
+FUSE filesystem.
 
 ## Record-Keeping Note
 
 This log describes repository milestones and tested functionality.
 It does not assign unverified dates or claim production readiness.
+
+## Milestone 21 – liboqs Post-Quantum Cryptography and Rust FFI Integration
+
+Commit: `dcb8c93` – Integrate liboqs post-quantum crypto with Rust FFI tests
+
+- Installed and configured liboqs 0.16.0 in the Kali WSL2 environment.
+- Implemented ML-KEM-768 key establishment using liboqs.
+- Implemented ML-DSA-65 signing and signature verification using liboqs.
+- Integrated the liboqs C implementation with Rust through FFI.
+- Added Rust integration tests for ML-KEM encryption, decryption,
+  wrong-password rejection and ciphertext tampering.
+- Added Rust integration tests for ML-DSA signing, verification,
+  wrong-password rejection and message tampering.
+- Full Rust test suite: 16 passed, 0 failed.
+
+Remaining work:
+- Connect and validate the liboqs backend through the mounted FUSE
+  filesystem.
+- Demonstrate end-to-end encrypted file write, read, signature
+  verification and decryption using the liboqs backend.

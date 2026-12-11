@@ -20,6 +20,18 @@ Working branch: `garima11`
 - Implemented ML-DSA signing and signature verification.
 - Tested signature verification and tamper detection.
 
+### A1. liboqs Post-Quantum Cryptography Integration
+
+- Installed and configured liboqs 0.16.0 in the Kali WSL2 environment.
+- Implemented a liboqs-based C cryptographic backend.
+- Integrated ML-KEM-768 and ML-DSA-65 operations.
+- Integrated the liboqs C implementation with Rust through FFI.
+- Added Rust integration tests for ML-KEM encryption/decryption,
+  wrong-password rejection and ciphertext tampering.
+- Added Rust integration tests for ML-DSA signing, verification,
+  wrong-password rejection and message tampering.
+- Committed and pushed the integration as `dcb8c93`.
+
 ### B. Rust/FUSE Filesystem
 
 - Developed a Rust-based virtual filesystem using the FUSE interface.
@@ -40,19 +52,23 @@ Working branch: `garima11`
 
 ### D. Testing and Validation
 
-The Rust test suite contains nine tests covering:
+The latest full Rust test suite completed with:
 
-- C/Rust encryption and decryption round-trip, including wrong-password rejection.
-- ML-DSA signature verification and tamper detection.
-- Encrypted storage save/load round-trip and file permissions.
-- Repeated-save replacement.
-- Legacy encrypted-file migration.
-- Storage wrong-password rejection.
+- 16 tests passed.
+- 0 tests failed.
+
+The test coverage includes:
+- C/Rust cryptographic operations and encryption/decryption roundtrips.
+- ML-KEM-768 encryption and decryption through liboqs FFI.
+- ML-DSA-65 signing, verification and tamper detection.
+- Wrong-password rejection.
+- Encrypted storage save/load and file permissions.
+- Repeated-save replacement and legacy encrypted-file migration.
 - Storage tampering and invalid-header rejection.
-- Preservation of explicitly supplied file timestamps.
-- Resolution of the current-time timestamp value.
 
-Latest recorded test result: 9 passed, 0 failed.
+Earlier manual FUSE integration testing demonstrated file operations
+and persistence across unmounting and remounting. End-to-end validation
+of the new liboqs backend through mounted FUSE remains pending.
 
 ### E. Documentation and Repository Management
 

@@ -4,7 +4,7 @@
 
 - Operating system: Kali Linux under WSL2
 - Compiler: GCC
-- Cryptographic library: OpenSSL
+- Cryptographic libraries: OpenSSL and liboqs 0.16.0
 - Programming languages: C and Rust
 - Filesystem interface: FUSE
 - Rust test framework: Cargo
@@ -57,7 +57,32 @@ Recorded automated results:
 - Wrong-password signing rejection: PASS
 - Signature tamper detection: PASS
 
-## 5. Encrypted Storage Tests
+## 5. liboqs Post-Quantum Cryptography Tests
+
+Test objective: Verify the liboqs-based post-quantum cryptographic
+implementation and its integration with Rust through FFI.
+
+Algorithms and components:
+- ML-KEM-768 for post-quantum key establishment.
+- ML-DSA-65 for digital signatures.
+- AES-256-GCM for authenticated file encryption.
+- Rust FFI wrappers for the liboqs C implementation.
+
+Automated Rust integration tests:
+- ML-KEM encryption and decryption roundtrip: PASS
+- Wrong-password rejection: PASS
+- Tampered ciphertext rejection: PASS
+- ML-DSA signing and signature verification: PASS
+- Wrong-password signing rejection: PASS
+- Tampered-message rejection: PASS
+
+The two liboqs integration tests passed as part of the full Rust test
+suite, which completed with 16 passed and 0 failed.
+
+The liboqs backend has not yet been demonstrated end-to-end through
+the mounted FUSE filesystem.
+
+## 6. Encrypted Storage Tests
 
 Test objective: Verify the Rust encrypted-storage implementation.
 
@@ -76,7 +101,7 @@ Recorded result:
 - Invalid header rejection: PASS
 - File permissions (0600): PASS
 
-## 6. FUSE Filesystem Integration Test
+## 7. FUSE Filesystem Integration Test
 
 Test objective: Verify encrypted storage through the mounted FUSE filesystem.
 
@@ -106,7 +131,7 @@ Recorded results:
 Testing was performed in an isolated temporary vault, not the original
 user vault.
 
-## 7. Test Scope and Limitations
+## 8. Test Scope and Limitations
 
 The tests demonstrate:
 - Individual cryptographic operations.
@@ -124,15 +149,15 @@ These tests do not establish:
 - Comprehensive security auditing.
 - Production readiness.
 
-## 8. Overall Result
+## 9. Overall Result
 
-The C cryptographic implementation, Rust-C FFI integration,
-encrypted-storage layer and writable Rust/FUSE prototype have been tested.
+The OpenSSL-based C cryptographic implementation, liboqs-based C/Rust FFI integration, encrypted-storage layer and writable Rust/FUSE prototype have been tested at their documented test scopes.
 
-The five automated Rust tests passed with zero failures.
+The latest full Rust test suite completed with 16 passed and 0 failed.
 
-Manual FUSE integration testing also demonstrated successful file
-operations and persistence across unmounting and remounting.
+Earlier manual FUSE integration testing demonstrated successful file
+operations and persistence across unmounting and remounting. This does not
+establish end-to-end integration of the new liboqs backend with mounted FUSE.
 
 Further security validation, performance testing and hardening remain
 necessary before production use.
