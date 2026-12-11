@@ -50,6 +50,176 @@ unsafe extern "C" {
     ) -> i32;
 
     fn qv_free_buffer(buffer: *mut u8, buffer_len: usize);
+
+    fn qv_oqs_generate_keypair(
+        key_directory: *const c_char,
+        password: *const u8,
+        password_len: usize,
+    ) -> i32;
+    fn qv_oqs_generate_signing_keypair(
+        key_directory: *const c_char,
+        password: *const u8,
+        password_len: usize,
+    ) -> i32;
+    fn qv_oqs_sign_data(
+        key_directory: *const c_char,
+        password: *const u8,
+        password_len: usize,
+        data: *const u8,
+        data_len: usize,
+        signature: *mut *mut u8,
+        signature_len: *mut usize,
+    ) -> i32;
+    fn qv_oqs_verify_signature(
+        key_directory: *const c_char,
+        data: *const u8,
+        data_len: usize,
+        signature: *const u8,
+        signature_len: usize,
+    ) -> i32;
+    fn qv_oqs_encrypt_file(
+        key_directory: *const c_char,
+        plaintext: *const u8,
+        plaintext_len: usize,
+        encrypted: *mut *mut u8,
+        encrypted_len: *mut usize,
+    ) -> i32;
+    fn qv_oqs_decrypt_file(
+        key_directory: *const c_char,
+        password: *const u8,
+        password_len: usize,
+        encrypted: *const u8,
+        encrypted_len: usize,
+        plaintext: *mut *mut u8,
+        plaintext_len: *mut usize,
+    ) -> i32;
+    fn qv_oqs_free_buffer(buffer: *mut u8, buffer_len: usize);
+}
+
+// Separate liboqs-backed post-quantum API.
+pub fn oqs_generate_keypair(key_directory: &Path, password: &[u8]) -> Result<(), String> {
+    let directory = key_directory_cstring(key_directory)?;
+    let result =
+        unsafe { qv_oqs_generate_keypair(directory.as_ptr(), password.as_ptr(), password.len()) };
+    if result == 1 {
+        Ok(())
+    } else {
+        Err("ML-KEM-768 key generation failed".into())
+    }
+}
+
+pub fn oqs_generate_signing_keypair(key_directory: &Path, password: &[u8]) -> Result<(), String> {
+    let directory = key_directory_cstring(key_directory)?;
+    let result = unsafe {
+        qv_oqs_generate_signing_keypair(directory.as_ptr(), password.as_ptr(), password.len())
+    };
+    if result == 1 {
+        Ok(())
+    } else {
+        Err("ML-DSA-65 key generation failed".into())
+    }
+}
+
+pub fn oqs_sign(key_directory: &Path, password: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    let directory = key_directory_cstring(key_directory)?;
+    let mut signature = ptr::null_mut();
+    let mut signature_len = 0usize;
+    let result = unsafe {
+        qv_oqs_sign_data(
+            directory.as_ptr(),
+            password.as_ptr(),
+            password.len(),
+            data.as_ptr(),
+            data.len(),
+            &mut signature,
+            &mut signature_len,
+        )
+    };
+    if result != 1 || signature.is_null() {
+        return Err("ML-DSA-65 signing failed".into());
+    }
+    let bytes = unsafe {
+        let bytes = slice::from_raw_parts(signature, signature_len).to_vec();
+        qv_oqs_free_buffer(signature, signature_len);
+        bytes
+    };
+    Ok(bytes)
+}
+
+pub fn oqs_verify_signature(
+    key_directory: &Path,
+    data: &[u8],
+    signature: &[u8],
+) -> Result<(), String> {
+    let directory = key_directory_cstring(key_directory)?;
+    let result = unsafe {
+        qv_oqs_verify_signature(
+            directory.as_ptr(),
+            data.as_ptr(),
+            data.len(),
+            signature.as_ptr(),
+            signature.len(),
+        )
+    };
+    if result == 1 {
+        Ok(())
+    } else {
+        Err("ML-DSA-65 signature verification failed".into())
+    }
+}
+
+pub fn oqs_encrypt(key_directory: &Path, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    let directory = key_directory_cstring(key_directory)?;
+    let mut output = ptr::null_mut();
+    let mut output_len = 0usize;
+    let result = unsafe {
+        qv_oqs_encrypt_file(
+            directory.as_ptr(),
+            plaintext.as_ptr(),
+            plaintext.len(),
+            &mut output,
+            &mut output_len,
+        )
+    };
+    if result != 1 || output.is_null() {
+        return Err("ML-KEM-768 file encryption failed".into());
+    }
+    let bytes = unsafe {
+        let bytes = slice::from_raw_parts(output, output_len).to_vec();
+        qv_oqs_free_buffer(output, output_len);
+        bytes
+    };
+    Ok(bytes)
+}
+
+pub fn oqs_decrypt(
+    key_directory: &Path,
+    password: &[u8],
+    encrypted: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let directory = key_directory_cstring(key_directory)?;
+    let mut output = ptr::null_mut();
+    let mut output_len = 0usize;
+    let result = unsafe {
+        qv_oqs_decrypt_file(
+            directory.as_ptr(),
+            password.as_ptr(),
+            password.len(),
+            encrypted.as_ptr(),
+            encrypted.len(),
+            &mut output,
+            &mut output_len,
+        )
+    };
+    if result != 1 || output.is_null() {
+        return Err("ML-KEM-768 file decryption or authentication failed".into());
+    }
+    let bytes = unsafe {
+        let bytes = slice::from_raw_parts(output, output_len).to_vec();
+        qv_oqs_free_buffer(output, output_len);
+        bytes
+    };
+    Ok(Zeroizing::new(bytes))
 }
 
 fn key_directory_cstring(path: &Path) -> Result<CString, String> {
@@ -293,6 +463,70 @@ mod tests {
         println!("ML-DSA password-protected signing: SUCCESS");
         println!("Signature tamper detection: SUCCESS");
     }
+
+    #[test]
+    fn oqs_mlkem_encryption_roundtrip_and_security_checks() {
+        let temporary = TestDirectory::new();
+        let key_directory = temporary.path();
+
+        oqs_generate_keypair(key_directory, TEST_PASSWORD)
+            .expect("ML-KEM-768 key generation failed");
+
+        let original = b"QuantumVault liboqs Rust-C integration test";
+        let encrypted = oqs_encrypt(key_directory, original).expect("liboqs encryption failed");
+
+        assert_ne!(encrypted, original);
+
+        let decrypted = oqs_decrypt(key_directory, TEST_PASSWORD, &encrypted)
+            .expect("liboqs decryption failed");
+        assert_eq!(decrypted.as_slice(), original);
+
+        assert!(
+            oqs_decrypt(key_directory, b"Wrong-Password", &encrypted).is_err(),
+            "liboqs decryption accepted a wrong password"
+        );
+
+        let mut tampered = encrypted.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+
+        assert!(
+            oqs_decrypt(key_directory, TEST_PASSWORD, &tampered).is_err(),
+            "liboqs decryption accepted tampered ciphertext"
+        );
+    }
+
+    #[test]
+    fn oqs_mldsa_signature_and_tamper_detection() {
+        let temporary = TestDirectory::new();
+        let key_directory = temporary.path();
+
+        oqs_generate_signing_keypair(key_directory, TEST_PASSWORD)
+            .expect("ML-DSA-65 key generation failed");
+
+        let message = b"QuantumVault liboqs ML-DSA integration test";
+        let signature =
+            oqs_sign(key_directory, TEST_PASSWORD, message).expect("ML-DSA-65 signing failed");
+
+        assert!(!signature.is_empty());
+
+        oqs_verify_signature(key_directory, message, &signature)
+            .expect("Valid ML-DSA-65 signature was rejected");
+
+        assert!(
+            oqs_sign(key_directory, b"Wrong-Password", message).is_err(),
+            "ML-DSA signing accepted a wrong password"
+        );
+
+        let mut tampered_message = message.to_vec();
+        tampered_message[0] ^= 1;
+
+        assert!(
+            oqs_verify_signature(key_directory, &tampered_message, &signature).is_err(),
+            "ML-DSA verification accepted modified data"
+        );
+    }
+
     #[test]
     fn key_directory_rejects_null_byte() {
         let invalid_path = Path::new("quantumvault\0keys");
