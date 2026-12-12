@@ -623,17 +623,42 @@ fn run_cli() -> Result<bool, String> {
         return Ok(true);
     }
 
-    if keys.join("private.pem").exists()
-        || keys.join("mldsa_private.pem").exists()
-        || keys.join("public.pem").exists()
-        || keys.join("mldsa_public.pem").exists()
-    {
+    let key_files = [
+        "private.pem",
+        "public.pem",
+        "mldsa_private.pem",
+        "mldsa_public.pem",
+        "oqs_private.qvpk",
+        "oqs_public.bin",
+        "oqs_mldsa_private.qvpk",
+        "oqs_mldsa_public.bin",
+    ];
+
+    if key_files.iter().any(|name| keys.join(name).exists()) {
         return Err("Key files already exist. Refusing to overwrite them.".to_string());
     }
 
     let password = prompt_vault_password(true)?;
     ffi::generate_keypair(&keys, password.as_slice())?;
-    ffi::generate_signing_keypair(&keys, password.as_slice())?;
+
+    if let Err(error) = ffi::generate_signing_keypair(&keys, password.as_slice()) {
+        for name in ["private.pem", "public.pem"] {
+            let _ = std::fs::remove_file(keys.join(name));
+        }
+        return Err(error);
+    }
+
+    if let Err(error) = ffi::oqs_generate_all_keypairs(&keys, password.as_slice()) {
+        for name in [
+            "private.pem",
+            "public.pem",
+            "mldsa_private.pem",
+            "mldsa_public.pem",
+        ] {
+            let _ = std::fs::remove_file(keys.join(name));
+        }
+        return Err(error);
+    }
 
     println!("ML-KEM-768 key pair generated.");
     println!("ML-DSA key pair generated.");

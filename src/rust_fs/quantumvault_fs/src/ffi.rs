@@ -120,6 +120,38 @@ pub fn oqs_generate_signing_keypair(key_directory: &Path, password: &[u8]) -> Re
     }
 }
 
+pub fn oqs_generate_all_keypairs(key_directory: &Path, password: &[u8]) -> Result<(), String> {
+    let key_files = [
+        "oqs_private.qvpk",
+        "oqs_public.bin",
+        "oqs_mldsa_private.qvpk",
+        "oqs_mldsa_public.bin",
+    ];
+
+    // Refuse to overwrite any existing OQS key file.
+    if key_files
+        .iter()
+        .any(|name| key_directory.join(name).exists())
+    {
+        return Err("OQS key files already exist; refusing to overwrite".into());
+    }
+
+    // Generate the ML-KEM-768 encryption key pair.
+    oqs_generate_keypair(key_directory, password)?;
+
+    // Generate the ML-DSA-65 signing key pair.
+    if let Err(error) = oqs_generate_signing_keypair(key_directory, password) {
+        // Roll back the ML-KEM files created by this operation.
+        for name in ["oqs_private.qvpk", "oqs_public.bin"] {
+            let _ = std::fs::remove_file(key_directory.join(name));
+        }
+
+        return Err(error);
+    }
+
+    Ok(())
+}
+
 pub fn oqs_sign(key_directory: &Path, password: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
     let directory = key_directory_cstring(key_directory)?;
     let mut signature = ptr::null_mut();
@@ -464,6 +496,34 @@ mod tests {
         println!("Signature tamper detection: SUCCESS");
     }
 
+    #[test]
+    fn oqs_generate_all_keypairs_refuses_existing_files() {
+        let temporary = TestDirectory::new();
+        let key_directory = temporary.path();
+
+        let existing_file = key_directory.join("oqs_private.qvpk");
+        std::fs::write(&existing_file, b"existing-key-data")
+            .expect("Could not create existing test key");
+
+        let result = oqs_generate_all_keypairs(key_directory, TEST_PASSWORD);
+
+        assert!(
+            result.is_err(),
+            "Combined OQS key generation overwrote an existing key"
+        );
+
+        let contents =
+            std::fs::read(&existing_file).expect("Existing test key was unexpectedly removed");
+
+        assert_eq!(
+            contents, b"existing-key-data",
+            "Existing key contents were modified"
+        );
+
+        assert!(!key_directory.join("oqs_public.bin").exists());
+        assert!(!key_directory.join("oqs_mldsa_private.qvpk").exists());
+        assert!(!key_directory.join("oqs_mldsa_public.bin").exists());
+    }
     #[test]
     fn oqs_mlkem_encryption_roundtrip_and_security_checks() {
         let temporary = TestDirectory::new();
