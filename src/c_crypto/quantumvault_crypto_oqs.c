@@ -340,6 +340,7 @@ static int qv_aes_gcm_encrypt(
         EVP_EncryptUpdate(ctx, NULL, &length, aad, (int)aad_len) != 1)
         goto cleanup;
 
+    length = 0;
     if (plaintext_len &&
         EVP_EncryptUpdate(ctx, ciphertext, &length,
                           plaintext, (int)plaintext_len) != 1)
@@ -399,6 +400,7 @@ static int qv_aes_gcm_decrypt(
         EVP_DecryptUpdate(ctx, NULL, &length, aad, (int)aad_len) != 1)
         goto cleanup;
 
+    length = 0;
     if (ciphertext_len &&
         EVP_DecryptUpdate(ctx, plaintext, &length,
                           ciphertext, (int)ciphertext_len) != 1)

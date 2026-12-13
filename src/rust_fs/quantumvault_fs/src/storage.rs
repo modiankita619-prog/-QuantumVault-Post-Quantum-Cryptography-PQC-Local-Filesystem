@@ -9,6 +9,7 @@ use std::{
 use zeroize::Zeroizing;
 
 const SIGNED_MAGIC: &[u8; 4] = b"QVS1";
+const OQS_SIGNED_MAGIC: &[u8; 4] = b"QVO1";
 const HEADER_LEN: usize = 8;
 static TEMP_FILE_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -146,16 +147,32 @@ impl EncryptedStorage {
 
         let stored = fs::read(&self.data_path).map_err(|e| e.to_string())?;
 
-        // Support older encrypted files. AES-GCM authentication must succeed
-        // before the plaintext is migrated into the signed format.
+        // Migrate legacy unsigned encrypted files after authenticated decryption.
         if stored.starts_with(b"QVLT") {
-            let plaintext = ffi::decrypt(&self.key_path, self.password.as_slice(), &stored)?;
+            if stored.len() < 5 {
+                return Err("Invalid encrypted-file header".into());
+            }
+
+            let plaintext = match stored[4] {
+                1 => ffi::decrypt(&self.key_path, self.password.as_slice(), &stored)?,
+                2 => ffi::oqs_decrypt(&self.key_path, self.password.as_slice(), &stored)?,
+                _ => return Err("Unsupported encrypted-file version".into()),
+            };
+
             self.save(&plaintext)?;
             return Ok(plaintext);
         }
 
-        if stored.len() < HEADER_LEN || &stored[..4] != SIGNED_MAGIC {
-            return Err("Invalid QuantumVault signed-file format".to_string());
+        if stored.len() < HEADER_LEN {
+            return Err("Invalid QuantumVault signed-file format".into());
+        }
+
+        let magic = &stored[..4];
+        let is_legacy = magic == SIGNED_MAGIC;
+        let is_oqs = magic == OQS_SIGNED_MAGIC;
+
+        if !is_legacy && !is_oqs {
+            return Err("Invalid QuantumVault signed-file format".into());
         }
 
         let signature_len = u32::from_be_bytes(
@@ -175,10 +192,14 @@ impl EncryptedStorage {
         let signature = &stored[HEADER_LEN..signature_end];
         let encrypted = &stored[signature_end..];
 
-        // Never decrypt unless the ML-DSA signature is valid.
-        ffi::verify_signature(&self.key_path, encrypted, signature)?;
-
-        ffi::decrypt(&self.key_path, self.password.as_slice(), encrypted)
+        // Verify the signature before attempting decryption.
+        if is_legacy {
+            ffi::verify_signature(&self.key_path, encrypted, signature)?;
+            ffi::decrypt(&self.key_path, self.password.as_slice(), encrypted)
+        } else {
+            ffi::oqs_verify_signature(&self.key_path, encrypted, signature)?;
+            ffi::oqs_decrypt(&self.key_path, self.password.as_slice(), encrypted)
+        }
     }
 
     pub fn ensure_initialized(&self) -> Result<(), String> {
@@ -189,15 +210,15 @@ impl EncryptedStorage {
     }
 
     pub fn save(&self, plaintext: &[u8]) -> Result<(), String> {
-        let encrypted = ffi::encrypt(&self.key_path, plaintext)?;
-        let signature = ffi::sign(&self.key_path, self.password.as_slice(), &encrypted)?;
+        let encrypted = ffi::oqs_encrypt(&self.key_path, plaintext)?;
+        let signature = ffi::oqs_sign(&self.key_path, self.password.as_slice(), &encrypted)?;
 
         let signature_len =
             u32::try_from(signature.len()).map_err(|_| "Signature is too large".to_string())?;
 
         let mut stored = Vec::with_capacity(HEADER_LEN + signature.len() + encrypted.len());
 
-        stored.extend_from_slice(SIGNED_MAGIC);
+        stored.extend_from_slice(OQS_SIGNED_MAGIC);
         stored.extend_from_slice(&signature_len.to_be_bytes());
         stored.extend_from_slice(&signature);
         stored.extend_from_slice(&encrypted);
@@ -285,6 +306,9 @@ mod tests {
         ffi::generate_signing_keypair(&temporary.0.join("keys"), TEST_PASSWORD)
             .expect("ML-DSA key generation failed");
 
+        ffi::oqs_generate_all_keypairs(&temporary.0.join("keys"), TEST_PASSWORD)
+            .expect("OQS key generation failed");
+
         let storage =
             EncryptedStorage::new(temporary.0.clone(), Zeroizing::new(TEST_PASSWORD.to_vec()))
                 .expect("Storage initialization failed");
@@ -318,7 +342,7 @@ mod tests {
         storage.save(b"").expect("Could not save empty content");
 
         let stored = fs::read(&storage.data_path).expect("Could not read encrypted empty file");
-        assert!(stored.starts_with(SIGNED_MAGIC));
+        assert!(stored.starts_with(OQS_SIGNED_MAGIC));
 
         let loaded = storage.load().expect("Could not load empty content");
         assert!(
@@ -349,16 +373,19 @@ mod tests {
     fn storage_load_migrates_legacy_encrypted_file() {
         let (_directory, storage) = setup();
 
-        let legacy = ffi::encrypt(&storage.key_path, storage.password.as_slice())
-            .expect("Legacy encryption failed");
+        let original = b"Legacy OpenSSL encrypted file migration test";
+
+        let legacy = ffi::encrypt(&storage.key_path, original).expect("Legacy encryption failed");
         fs::write(&storage.data_path, &legacy).expect("Could not write legacy file");
 
         let migrated_plaintext = storage.load().expect("Legacy migration failed");
+        assert_eq!(migrated_plaintext.as_slice(), original);
+
         let reloaded_plaintext = storage.load().expect("Could not load migrated file");
-        assert_eq!(migrated_plaintext.as_slice(), reloaded_plaintext.as_slice());
+        assert_eq!(reloaded_plaintext.as_slice(), original);
 
         let migrated = fs::read(&storage.data_path).expect("Could not read migrated file");
-        assert!(migrated.starts_with(SIGNED_MAGIC));
+        assert!(migrated.starts_with(OQS_SIGNED_MAGIC));
     }
 
     #[test]
