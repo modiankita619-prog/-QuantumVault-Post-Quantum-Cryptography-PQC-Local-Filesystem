@@ -76,11 +76,11 @@ Automated Rust integration tests:
 - Wrong-password signing rejection: PASS
 - Tampered-message rejection: PASS
 
-The two liboqs integration tests passed as part of the full Rust test
-suite, which completed with 16 passed and 0 failed.
+The liboqs integration tests passed as part of the full Rust test suite.
+The latest full Rust test suite completed with 17 passed and 0 failed.
 
-The liboqs backend has not yet been demonstrated end-to-end through
-the mounted FUSE filesystem.
+The liboqs-backed encrypted storage was also exercised through the mounted
+FUSE filesystem in the manual end-to-end test documented in Section 7.
 
 ## 6. Encrypted Storage Tests
 
@@ -103,33 +103,53 @@ Recorded result:
 
 ## 7. FUSE Filesystem Integration Test
 
-Test objective: Verify encrypted storage through the mounted FUSE filesystem.
+Test objective: Verify OQS-backed encrypted storage through the mounted
+FUSE filesystem.
+
+Test environment:
+- Kali Linux under WSL2
+- Isolated test vault: `~/quantumvault-fuse-test`
+- Mountpoint: `~/quantumvault-fuse-mount`
+- ML-KEM-768 and ML-DSA key pairs generated for the test vault
 
 Operations tested:
 - Initializing an isolated test vault
-- Generating ML-KEM and ML-DSA key pairs
-- Mounting the filesystem
-- Listing the mounted directory
-- Writing to `hello.txt`
-- Reading file content
-- Unmounting the filesystem
-- Remounting the filesystem
-- Reading the previously written content after remounting
+- Generating ML-KEM-768 and ML-DSA key pairs
+- Mounting the QuantumVault filesystem
+- Listing the mounted directory and initial `hello.txt`
+- Creating `testfile.txt` through the mounted filesystem
+- Writing and reading file content
+- Checking the encrypted backing file
+- Verifying the `QVO1` storage header
+- Unmounting and remounting the filesystem
+- Reading the original file content after remounting
 
 Recorded test message:
 
-`QuantumVault FUSE write test - Thursday`
+`QuantumVault FUSE end-to-end test - Garima`
 
 Recorded results:
-- FUSE mount: SUCCESS
-- File write and read: SUCCESS
-- Unmount and remount: SUCCESS
-- Content persistence after remount: SUCCESS
-- Encrypted backing file creation: SUCCESS
-- Backing file permissions (0600): SUCCESS
+- FUSE mount: PASS
+- Directory listing: PASS
+- File creation and write: PASS
+- File read: PASS
+- Encrypted backing file creation: PASS
+- QVO1 storage header verification: PASS
+- Unmount: PASS
+- Remount: PASS
+- Content persistence after remount: PASS
+- Exact plaintext-string search in the backing file: no match
 
-Testing was performed in an isolated temporary vault, not the original
-user vault.
+The backing file was stored as
+`7465737466696c652e747874.qvlt`, corresponding to the encoded filename
+`testfile.txt`. Its observed size was 4515 bytes.
+
+The exact test message was not found by a byte-level string search in
+the backing file. This is a limited plaintext-leakage check, not proof
+that all possible plaintext fragments are absent.
+
+The test was performed in an isolated test vault, leaving the original
+project vault and existing backup files untouched.
 
 ## 8. Test Scope and Limitations
 
@@ -139,8 +159,9 @@ The tests demonstrate:
 - Password-protected private-key operations.
 - ML-DSA signature verification and tamper detection.
 - Automated encrypted-storage tests.
-- Writable FUSE integration with encrypted backing storage.
-- Persistence across unmounting and remounting.
+- Writable FUSE integration with OQS-backed encrypted storage.
+- File persistence across FUSE unmounting and remounting.
+- QVO1 storage-header verification and an exact plaintext-string search.
 
 These tests do not establish:
 - Production-level security or performance.
@@ -153,11 +174,11 @@ These tests do not establish:
 
 The OpenSSL-based C cryptographic implementation, liboqs-based C/Rust FFI integration, encrypted-storage layer and writable Rust/FUSE prototype have been tested at their documented test scopes.
 
-The latest full Rust test suite completed with 16 passed and 0 failed.
+The latest full Rust test suite completed with 17 passed and 0 failed.
 
-Earlier manual FUSE integration testing demonstrated successful file
-operations and persistence across unmounting and remounting. This does not
-establish end-to-end integration of the new liboqs backend with mounted FUSE.
+The latest manual FUSE integration test demonstrated successful file
+creation, writing, reading, QVO1 backing-file storage, and persistence across
+unmounting and remounting using the OQS-backed storage implementation.
 
 Further security validation, performance testing and hardening remain
 necessary before production use.
