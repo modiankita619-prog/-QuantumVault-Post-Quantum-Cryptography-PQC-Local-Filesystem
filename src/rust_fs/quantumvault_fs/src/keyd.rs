@@ -26,6 +26,10 @@ fn generate_keys(keys: &Path, password: &[u8]) -> Result<(), String> {
         "public.pem",
         "mldsa_private.pem",
         "mldsa_public.pem",
+        "oqs_private.qvpk",
+        "oqs_public.bin",
+        "oqs_mldsa_private.qvpk",
+        "oqs_mldsa_public.bin",
     ];
 
     if names.iter().any(|name| keys.join(name).exists()) {
@@ -36,6 +40,20 @@ fn generate_keys(keys: &Path, password: &[u8]) -> Result<(), String> {
 
     if let Err(error) = ffi::generate_signing_keypair(keys, password) {
         for name in ["private.pem", "public.pem"] {
+            let _ = fs::remove_file(keys.join(name));
+        }
+        return Err(error);
+    }
+
+    if let Err(error) = ffi::oqs_generate_all_keypairs(keys, password) {
+        // OQS generation manages its own rollback.
+        // Remove only the legacy key files created by this operation.
+        for name in [
+            "private.pem",
+            "public.pem",
+            "mldsa_private.pem",
+            "mldsa_public.pem",
+        ] {
             let _ = fs::remove_file(keys.join(name));
         }
         return Err(error);
@@ -189,4 +207,101 @@ pub fn request_keygen(vault: &Path, password: &[u8]) -> Result<(), String> {
 pub fn request_stop(vault: &Path) -> Result<(), String> {
     let mut stream = send_command(vault, 2)?;
     read_status(&mut stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    static TEST_ID: AtomicU64 = AtomicU64::new(0);
+    const TEST_PASSWORD: &[u8] = b"QuantumVault-Test-Password-2026";
+
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn new() -> Self {
+            let id = TEST_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "quantumvault-keyd-test-{}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("Could not create temporary test directory");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn daemon_generates_all_legacy_and_oqs_keypairs() {
+        let temporary = TestDirectory::new();
+        let keys = temporary.path();
+
+        generate_keys(keys, TEST_PASSWORD)
+            .expect("Daemon key generation should generate all key pairs");
+
+        for name in [
+            "private.pem",
+            "public.pem",
+            "mldsa_private.pem",
+            "mldsa_public.pem",
+            "oqs_private.qvpk",
+            "oqs_public.bin",
+            "oqs_mldsa_private.qvpk",
+            "oqs_mldsa_public.bin",
+        ] {
+            assert!(
+                keys.join(name).is_file(),
+                "Expected key file was not created: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn daemon_refuses_to_overwrite_existing_oqs_keys() {
+        let temporary = TestDirectory::new();
+        let keys = temporary.path();
+        let existing = keys.join("oqs_private.qvpk");
+
+        fs::write(&existing, b"preserve-existing-key")
+            .expect("Could not create existing key fixture");
+
+        assert!(
+            generate_keys(keys, TEST_PASSWORD).is_err(),
+            "Daemon should refuse to overwrite existing OQS keys"
+        );
+
+        assert_eq!(
+            fs::read(&existing).expect("Could not read existing key"),
+            b"preserve-existing-key"
+        );
+
+        for name in [
+            "private.pem",
+            "public.pem",
+            "mldsa_private.pem",
+            "mldsa_public.pem",
+            "oqs_public.bin",
+            "oqs_mldsa_private.qvpk",
+            "oqs_mldsa_public.bin",
+        ] {
+            assert!(
+                !keys.join(name).exists(),
+                "Unexpected key file created after overwrite refusal: {name}"
+            );
+        }
+    }
 }
