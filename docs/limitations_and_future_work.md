@@ -2,68 +2,96 @@
 
 ## 1. Current Implementation
 
-The project currently contains two separately tested components:
+QuantumVault has progressed from separate cryptographic and filesystem
+prototypes to an integrated implementation of post-quantum cryptography,
+encrypted storage and a writable Rust-based FUSE filesystem.
 
-1. C-based cryptographic demonstrations using OpenSSL.
-2. A writable Rust-based virtual filesystem using FUSE.
+The implementation includes:
 
-The integrated C cryptography demonstration combines ML-KEM-768,
-HKDF-SHA256 and AES-256-GCM.
+1. C-based cryptographic operations using liboqs.
+2. ML-KEM-768 key establishment.
+3. ML-DSA-65 digital signature generation and verification.
+4. AES-256-GCM authenticated encryption.
+5. Rust-C Foreign Function Interface (FFI).
+6. Password-protected private-key storage and operations.
+7. Encrypted persistent file storage.
+8. Rust/FUSE integration with OQS-backed encrypted storage.
+9. Key-management daemon and command-line functionality.
 
-## 2. Implementation Limitations
+Automated Rust tests and a manual FUSE end-to-end test have been
+documented in `docs/testing.md`.
 
-The following features are not yet implemented:
+## 2. Implemented Functionality
 
-- Transparent encryption of files written through the FUSE filesystem.
-- Transparent decryption when reading files through FUSE.
-- Persistent encrypted file storage.
-- Integration between the Rust filesystem and C cryptographic code.
-- Rust-to-C Foreign Function Interface (FFI).
-- ML-DSA digital signature generation and verification.
-- Persistent and secure cryptographic key management.
-- Master-password-based access control.
-- A complete command-line interface.
+The following capabilities have been implemented and tested at their
+documented test scope:
+
+- ML-KEM-768 key generation and shared-secret operations.
+- ML-DSA-65 signing and signature verification.
+- AES-256-GCM authenticated encryption and decryption.
+- Rust-to-C cryptographic integration through FFI.
+- Password-protected private-key operations.
+- Rejection of incorrect passwords and tampered data.
+- Encrypted file saving and loading.
+- Persistent encrypted backing files.
+- Writable FUSE file operations.
+- File-content persistence across unmounting and remounting.
+- Vault initialization and key-management operations.
 
 ## 3. Cryptographic Limitations
 
-The cryptographic demonstrations use OpenSSL's available ML-KEM-768
-implementation.
+The project uses liboqs for its post-quantum cryptographic implementation
+and OpenSSL for supporting cryptographic functionality.
 
-The original liboqs build was not completed successfully in the
-development environment. OpenSSL was used for the working demonstrations.
+The implementation is an educational project and has not undergone
+an independent cryptographic security audit.
 
-The current demonstrations are educational prototypes and have not
-undergone independent security auditing.
+Additional validation is needed for:
+
+- Key lifecycle and recovery procedures.
+- Secure-memory handling across all code paths.
+- Error handling and cleanup during exceptional failures.
+- Cryptographic configuration and operational hardening.
+- Resistance to broader attack scenarios.
 
 ## 4. Filesystem Limitations
 
-The Rust/FUSE filesystem currently provides basic virtual file operations.
+The writable Rust/FUSE filesystem is integrated with encrypted persistent
+storage. However, the implementation has not established production-level
+filesystem security.
 
-Its file content is maintained in memory. It does not yet encrypt data
-before writing to physical storage or preserve file content after
-unmounting.
+Further work is needed in:
 
-Timestamp modification operations are also not fully implemented.
+- Crash recovery and interrupted-write handling.
+- Concurrent access and write-safety validation.
+- Filesystem metadata and timestamp operation completeness.
+- Broader filesystem attack resistance.
+- Performance and scalability under larger workloads.
+- Additional mount, permission and operational testing.
 
 ## 5. Future Work
 
-The following improvements are planned:
+The following improvements remain relevant:
 
-1. Integrate the C cryptographic engine with the Rust filesystem using FFI.
-2. Encrypt file contents before physical storage.
-3. Decrypt file contents transparently during read operations.
-4. Implement persistent encrypted storage.
-5. Add ML-DSA digital signatures.
-6. Improve cryptographic key generation, storage and memory protection.
-7. Implement master-password-based key access.
-8. Develop a user-friendly command-line interface.
-9. Add automated tests for filesystem and cryptographic integration.
-10. Evaluate performance and security after integration.
+1. Conduct independent cryptographic and security reviews.
+2. Improve crash recovery and interrupted-write handling.
+3. Validate concurrent reads and writes.
+4. Expand filesystem and cryptographic attack testing.
+5. Benchmark encryption, decryption and filesystem performance.
+6. Further validate secure-memory handling across all code paths.
+7. Improve error handling, cleanup and operational hardening.
+8. Complete and validate remaining filesystem metadata operations.
+9. Expand automated integration and end-to-end test coverage.
 
 ## 6. Conclusion
 
-QuantumVault has established a foundation through separate cryptographic
-demonstrations and a writable FUSE filesystem prototype.
+QuantumVault now integrates post-quantum cryptographic operations,
+Rust-C FFI, encrypted persistent storage, key management and a writable
+Rust/FUSE filesystem.
 
-The next development stage is to integrate these components into a
-complete encrypted virtual filesystem.
+The documented automated and manual tests demonstrate the implemented
+functionality within their stated scope. They do not establish resistance
+to all attacks or production readiness.
+
+Further security validation, reliability testing and performance
+improvements are necessary before any production use.

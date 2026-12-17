@@ -2,49 +2,57 @@
 
 ## 1. Project Overview
 
-QuantumVault is an educational project exploring a Linux virtual filesystem
-that aims to protect stored files using post-quantum key establishment and
-authenticated encryption.
+QuantumVault is an educational Linux-based encrypted virtual filesystem
+project integrating post-quantum cryptography with a writable Rust/FUSE
+filesystem.
 
-The intended design is to encrypt data before it is stored and decrypt it
-when an authorized user reads it.
+The implementation connects Rust filesystem operations to C cryptographic
+operations through Rust-C FFI. File contents are protected using
+authenticated encryption and stored in encrypted persistent backing files.
 
-The current repository contains separate cryptographic demonstrations and
-a writable Rust/FUSE filesystem prototype. These components have not yet
-been integrated into a complete encrypted filesystem.
+The project uses liboqs for post-quantum cryptographic operations and
+AES-256-GCM for authenticated file encryption.
 
-## 2. Intended Architecture
+## 2. Implemented Architecture
 
-The planned data flow is:
+The implemented data flow includes:
 
 1. A user accesses a file through the mounted QuantumVault filesystem.
-2. The filesystem receives a write request.
-3. A cryptographic layer encrypts the file data.
-4. Encrypted data and the required metadata are stored on disk.
-5. On a read request, the filesystem retrieves the stored data.
-6. The cryptographic layer authenticates and decrypts the data.
-7. The plaintext is returned to the user.
+2. The Rust FUSE filesystem receives a file operation.
+3. The encrypted storage layer processes file content.
+4. Cryptographic operations are invoked through the Rust-C integration.
+5. Encrypted content is saved to persistent backing storage.
+6. On a read request, stored content is loaded and authenticated.
+7. Authorized content is decrypted and returned through the filesystem.
 
-This is the target architecture, not the current completed behaviour.
+The documented manual end-to-end test demonstrates file creation,
+writing, reading and persistence across unmounting and remounting.
 
 ## 3. Current Components
 
-### 3.1 C Cryptography Demonstrations
+### 3.1 C Cryptographic Component
 
 Location: `src/c_crypto/`
 
-The C programs use OpenSSL EVP APIs to demonstrate:
+The C cryptographic implementation includes:
 
-- ML-KEM-768 key generation, encapsulation and decapsulation.
+- liboqs-based ML-KEM-768 key generation and shared-secret operations.
+- ML-DSA-65 key generation, signing and signature verification.
 - AES-256-GCM authenticated encryption and decryption.
-- HKDF-SHA256 derivation of an AES key from an ML-KEM shared secret.
-- Authentication-tag verification and tamper detection.
-- Cleanup of sensitive buffers using OpenSSL cleansing functions.
+- Cryptographic operations exposed for Rust integration.
+- Protected-memory handling in the implemented secure-memory paths.
 
-The integrated demonstration is a fixed-message proof of concept. It does
-not yet encrypt files through FUSE or persist cryptographic keys.
+OpenSSL is also used for supporting cryptographic functionality.
 
-### 3.2 Rust/FUSE Filesystem Prototype
+### 3.2 Rust/Cryptographic FFI Integration
+
+The Rust application communicates with the C cryptographic component
+through the Foreign Function Interface (FFI).
+
+The integration supports cryptographic operations used by the encrypted
+storage implementation.
+
+### 3.3 Rust/FUSE Filesystem
 
 Location: `src/rust_fs/quantumvault_fs/`
 
@@ -52,62 +60,88 @@ The Rust application uses:
 
 - `fuser` for the FUSE interface.
 - `libc` for Linux system functions.
-- `Mutex<Vec<u8>>` for in-memory file content.
+- `storage::EncryptedStorage` for encrypted file persistence.
+- In-memory file content and metadata caching while mounted.
 
-The prototype exposes a virtual file named `hello.txt` and implements
-operations for lookup, attributes, directory listing, opening, reading,
-writing, creation and file-size changes.
+Implemented operations include file lookup, attribute retrieval,
+directory listing, opening, reading, writing, creation and resizing.
 
-The current implementation stores file content in memory only.
+File content is saved through the encrypted storage layer and can be
+loaded again after remounting.
 
-### 3.3 Current Component Relationship
+### 3.4 Encrypted Storage and Key Management
 
-The C cryptography demonstrations and Rust/FUSE prototype currently run
-as separate components.
+The encrypted storage layer supports:
 
-Rust-to-C FFI integration has not yet been implemented. The FUSE filesystem
-does not currently call the C cryptography functions.
+- Encrypted file saving and loading.
+- Authenticated decryption.
+- QVO1 storage-format validation.
+- Password-protected private-key operations.
+- Persistent cryptographic key files.
+- Vault initialization and key generation.
+
+The key-management daemon supports generation of the legacy and OQS
+key pairs and checks for existing key files before generation.
 
 ## 4. Cryptographic Design
 
 ### ML-KEM-768
 
-ML-KEM-768, standardized in FIPS 203, is used in the demonstration to
-establish a shared secret.
+ML-KEM-768, standardized in FIPS 203, is integrated through liboqs for
+post-quantum key establishment and shared-secret operations.
 
 ### HKDF-SHA256
 
-HKDF-SHA256 derives a 256-bit AES key from the shared secret in the
-integrated demonstration.
+HKDF-SHA256 is used in the supporting cryptographic implementation for
+key derivation.
 
 ### AES-256-GCM
 
-AES-256-GCM provides authenticated encryption for the demonstration
-message. The program checks the authentication tag and rejects a
-modified tag.
+AES-256-GCM provides authenticated encryption for file content in the
+encrypted storage implementation. Authentication checks reject
+tampered encrypted data.
 
-### ML-DSA
+### ML-DSA-65
 
-ML-DSA (FIPS 204) is part of the planned design. A working ML-DSA
-implementation is not currently recorded in this repository.
+ML-DSA-65, standardized in FIPS 204, is integrated through liboqs for
+post-quantum digital signatures. The implementation supports key
+generation, signing and signature verification within the documented
+test scope.
 
 ## 5. Technology Stack
 
-- Language: C and Rust
-- Cryptographic API: OpenSSL EVP and EVP_KDF
+- Languages: C and Rust
+- Post-quantum cryptography: liboqs 0.16.0
 - Key establishment: ML-KEM-768
+- Digital signatures: ML-DSA-65
+- Supporting cryptographic APIs: OpenSSL EVP and EVP_KDF
 - Key derivation: HKDF-SHA256
 - Authenticated encryption: AES-256-GCM
 - Filesystem interface: FUSE through the Rust `fuser` crate
+- Rust-C integration: FFI
 - Operating environment: Kali Linux under WSL2
 
 ## 6. Current Limitations
 
-- FUSE file content is held in memory and is not persistent.
-- FUSE writes are not encrypted.
-- The C cryptography engine is not connected to the FUSE filesystem.
-- Rust-to-C FFI is not implemented.
-- Cryptographic keys are generated for the demonstration and are not
-  persistently managed.
-- ML-DSA signatures are not implemented.
-- The project is a prototype and has not undergone a security audit.
+- File content is cached in memory while mounted, with encrypted
+  persistent backing storage.
+- Crash recovery and interrupted-write safety require further validation.
+- Concurrent access and write safety need broader testing.
+- Filesystem metadata and timestamp handling are not fully comprehensive.
+- Key lifecycle, recovery and secure-memory handling need further review.
+- The implementation has not undergone an independent security audit.
+- The project remains educational and is not established as production-ready.
+
+## 7. Testing References
+
+Automated cryptographic, FFI, encrypted-storage and key-management tests
+are documented in `docs/testing.md`.
+
+The manual FUSE end-to-end test covers vault initialization, key
+generation, mounting, file operations, encrypted backing storage and
+persistence across remounting.
+
+The documented Rust test suite result is 19 passed and 0 failed.
+
+These results demonstrate the tested functionality within the recorded
+scope; they do not establish production-level security.

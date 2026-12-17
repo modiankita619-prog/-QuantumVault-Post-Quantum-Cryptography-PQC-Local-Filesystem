@@ -2,8 +2,11 @@
 
 ## 1. Overview
 
-QuantumVault includes a writable virtual filesystem prototype developed
-in Rust using the `fuser` crate.
+QuantumVault includes a writable virtual filesystem developed in Rust
+using the `fuser` crate.
+
+The filesystem is integrated with the encrypted storage layer and uses
+Rust-C cryptographic integration for OQS-backed file protection.
 
 Source directory:
 
@@ -18,15 +21,24 @@ Main source file:
 - Rust edition 2024
 - fuser 0.18.0
 - libc 0.2.191
+- liboqs-backed encrypted storage
+- Rust-C FFI integration
 
 ## 3. Implementation
 
-The filesystem defines:
-- Root directory inode: 1
-- Virtual file inode: 2
-- Virtual filename: `hello.txt`
+The filesystem maintains file metadata and content in memory while
+mounted. File contents are also saved through the encrypted storage
+layer to persistent backing files.
 
-It uses `Mutex<Vec<u8>>` to store file content in memory.
+The implementation supports:
+- Directory listing.
+- File lookup and attribute retrieval.
+- File creation.
+- File opening and reading.
+- File writing and content replacement.
+- File resizing.
+- Encrypted storage initialization and loading.
+- Persistent encrypted writes.
 
 Implemented FUSE operations include:
 - lookup()
@@ -38,59 +50,79 @@ Implemented FUSE operations include:
 - write()
 - create()
 
-The implementation supports reading, writing and resizing the virtual file.
+The filesystem uses inode-based file tracking and maintains access,
+modification and change timestamps.
 
-## 4. Mounting
+## 4. Encrypted Storage Integration
 
-The application accepts the mount-point path as a command-line argument.
+The filesystem uses `storage::EncryptedStorage` for file persistence.
 
-Example mount point:
+During file creation, it initializes the encrypted storage and loads
+the stored content.
 
-`/home/garima/quantumvault-mount`
+During writes and file resizing, updated content is saved through the
+encrypted storage layer.
 
-The filesystem is mounted with the FUSE filesystem name `quantumvault`.
+The backing storage uses the QVO1 format documented in
+`docs/testing.md`.
 
-## 5. Testing Performed
+File content is cached in memory while the filesystem is mounted, but
+persistent encrypted backing files allow content to be loaded again
+after remounting.
 
-The following behaviour was tested:
+## 5. Mounting and Testing
 
-1. Mounted the QuantumVault filesystem.
-2. Listed the mounted directory.
-3. Created and accessed `hello.txt`.
-4. Wrote test content to the virtual file.
-5. Read the file and verified its content.
-6. Replaced the file content and verified the updated result.
-7. Checked the file size and directory listing.
+The filesystem is mounted at a user-provided mount-point path.
 
-Observed examples included successful reading of:
+An isolated manual end-to-end test was performed using:
 
-`QuantumVault writable filesystem test`
+- Test vault: `~/quantumvault-fuse-test`
+- Mount point: `~/quantumvault-fuse-mount`
 
-and later:
+The test covered:
 
-`Second QuantumVault test`
+1. Initializing an isolated test vault.
+2. Generating ML-KEM-768 and ML-DSA-65 key pairs.
+3. Mounting the QuantumVault filesystem.
+4. Listing the mounted directory.
+5. Creating `testfile.txt`.
+6. Writing and reading file content.
+7. Checking the encrypted backing file and QVO1 header.
+8. Unmounting and remounting the filesystem.
+9. Reading the original content after remounting.
+
+The recorded test message was:
+
+`QuantumVault FUSE end-to-end test - Garima`
+
+The test results are documented in `docs/testing.md`.
 
 ## 6. Current Limitations
 
-- File contents are held in memory.
-- Data is not persisted to physical storage.
-- File writes are not encrypted.
-- The C cryptography engine is not connected to this filesystem.
-- The implementation currently exposes only one virtual file.
-- File timestamps use UNIX_EPOCH.
-- Timestamp updates such as those requested by `touch` are not fully implemented.
+- File content is cached in memory while mounted.
+- Crash recovery and interrupted-write safety require further validation.
+- Concurrent access and write safety require broader testing.
+- Metadata and timestamp handling are not fully comprehensive.
+- The displayed `setattr()` implementation handles size, access time
+  and modification time, but does not apply all other supplied metadata
+  timestamps.
+- The implementation has not undergone an independent security audit.
+- Performance and scalability require further evaluation.
 
 ## 7. Future Improvements
 
-- Implement persistent backing storage.
-- Connect the C cryptographic engine through Rust FFI.
-- Encrypt data before writing it to storage.
-- Authenticate and decrypt data during reads.
-- Support multiple files and directories.
-- Implement correct file timestamps and metadata handling.
-- Add filesystem error handling and broader tests.
+- Improve crash recovery and interrupted-write handling.
+- Validate concurrent file access and writes.
+- Complete filesystem metadata and timestamp support.
+- Expand filesystem error handling and security testing.
+- Benchmark encrypted storage and filesystem performance.
+- Conduct independent security reviews.
 
 ## 8. Security Status
 
-This is a functional learning prototype, not a completed secure encrypted
-filesystem. It should not be used to protect sensitive production data.
+QuantumVault demonstrates an integrated encrypted FUSE filesystem
+within the documented test scope.
+
+It remains an educational implementation and has not been established
+as a production-ready secure filesystem. Further security, reliability
+and performance validation is required before production use.

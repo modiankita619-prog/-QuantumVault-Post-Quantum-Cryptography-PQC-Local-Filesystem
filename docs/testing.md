@@ -77,7 +77,7 @@ Automated Rust integration tests:
 - Tampered-message rejection: PASS
 
 The liboqs integration tests passed as part of the full Rust test suite.
-The latest full Rust test suite completed with 17 passed and 0 failed.
+The latest full Rust test suite completed with 19 passed and 0 failed.
 
 The liboqs-backed encrypted storage was also exercised through the mounted
 FUSE filesystem in the manual end-to-end test documented in Section 7.
@@ -174,7 +174,7 @@ These tests do not establish:
 
 The OpenSSL-based C cryptographic implementation, liboqs-based C/Rust FFI integration, encrypted-storage layer and writable Rust/FUSE prototype have been tested at their documented test scopes.
 
-The latest full Rust test suite completed with 17 passed and 0 failed.
+The latest full Rust test suite completed with 19 passed and 0 failed.
 
 The latest manual FUSE integration test demonstrated successful file
 creation, writing, reading, QVO1 backing-file storage, and persistence across
