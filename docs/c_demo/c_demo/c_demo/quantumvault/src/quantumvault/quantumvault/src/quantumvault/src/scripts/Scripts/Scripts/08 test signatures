@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Week 3 automated check: every file is encrypted AND signed; any modification,
+# truncation or swap of stored files is detected.
+cd "$(dirname "$0")/../quantumvault" || exit 1
+source ~/.cargo/env 2>/dev/null || true
+BIN=./target/release/quantumvault
+[ -x "$BIN" ] || { echo "Build first: bash scripts/05_build_week2.sh"; exit 1; }
+
+W=$(mktemp -d /tmp/qv-test3.XXXXXX)
+KEYS=$W/keys; DATA=$W/data; MNT=$W/mnt; LOG=$W/vault.log
+mkdir -p "$DATA" "$MNT"
+FAILED=0
+PID=""
+
+ok()  { echo "  [PASS] $1"; }
+bad() { echo "  [FAIL] $1"; FAILED=1; }
+
+start_vault() {
+  "$BIN" mount "$KEYS" "$DATA" "$MNT" >>"$LOG" 2>&1 &
+  PID=$!
+  for _ in $(seq 1 50); do
+    mountpoint -q "$MNT" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+stop_vault() {
+  fusermount3 -u "$MNT" 2>/dev/null
+  wait "$PID" 2>/dev/null
+}
+
+finish() {
+  rm -rf "$W"
+  echo
+  if [ "$FAILED" -eq 0 ]; then echo "ALL CHECKS PASSED"; else echo "SOME CHECKS FAILED"; fi
+  exit "$FAILED"
+}
+
+flip_byte() {  # usage: flip_byte <file> <offset>
+  local B NEW
+  B=$(dd if="$1" bs=1 skip="$2" count=1 2>/dev/null | xxd -p)
+  NEW=$(printf '%02x' $(( 0x$B ^ 0xFF )))
+  printf "\\x$NEW" | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+verify_fails() {  # expects the offline verifier to report a failure
+  if "$BIN" verify "$KEYS" "$DATA" >/dev/null 2>&1; then bad "$1 was NOT detected"; else ok "$1 detected by verify"; fi
+}
+
+echo "== 1. Generate ML-KEM-768 and ML-DSA-65 keypairs"
+if "$BIN" keygen "$KEYS" >/dev/null && [ -f "$KEYS/sig_pk.bin" ] && [ -f "$KEYS/sig_sk.bin" ]; then
+  ok "encryption and signing keys generated"
+else
+  bad "keygen failed"; finish
+fi
+
+echo "== 2. Mount the vault and write two files"
+if start_vault; then ok "vault mounted"; else bad "mount failed"; cat "$LOG"; stop_vault; finish; fi
+echo "TOP SECRET BLUEPRINT v1" > "$MNT/a.txt"
+echo "SECOND DOCUMENT v1" > "$MNT/b.txt"
+[ "$(cat "$MNT/a.txt")" = "TOP SECRET BLUEPRINT v1" ] && ok "a.txt reads back correctly" || bad "a.txt read-back failed"
+[ "$(cat "$MNT/b.txt")" = "SECOND DOCUMENT v1" ] && ok "b.txt reads back correctly" || bad "b.txt read-back failed"
+
+echo "== 3. Stored files are encrypted and signed"
+FA="$DATA/a.txt.qv"; FB="$DATA/b.txt.qv"
+SIZE=$(stat -c %s "$FA")
+if [ "$SIZE" -gt 4000 ]; then ok "a.txt.qv is $SIZE bytes (24 data bytes + encryption overhead + signature)"; else bad "stored file too small: $SIZE"; fi
+if grep -aq "TOP SECRET" "$FA"; then bad "plaintext found on disk"; else ok "no plaintext on disk"; fi
+OUT=$(openssl enc -d -aes-256-cbc -pbkdf2 -in "$FA" -pass pass:test 2>/dev/null)
+if echo "$OUT" | grep -aq "TOP SECRET"; then bad "OpenSSL recovered plaintext"; else ok "OpenSSL cannot read the file"; fi
+
+echo "== 4. Signatures verify offline (no mount needed)"
+stop_vault
+if "$BIN" verify "$KEYS" "$DATA" >/dev/null; then ok "all stored files carry a valid signature"; else bad "verify failed on pristine files"; fi
+cp "$FA" "$W/a.orig"; cp "$FB" "$W/b.orig"
+
+echo "== 5. Remount: data still decrypts"
+if start_vault; then
+  [ "$(cat "$MNT/a.txt")" = "TOP SECRET BLUEPRINT v1" ] && ok "a.txt decrypts after remount" || bad "a.txt unreadable after remount"
+  mv "$MNT/b.txt" "$MNT/c.txt"
+  [ "$(cat "$MNT/c.txt")" = "SECOND DOCUMENT v1" ] && ok "renamed file is re-signed and still readable" || bad "rename broke the file"
+  mv "$MNT/c.txt" "$MNT/b.txt"
+else
+  bad "remount failed"
+fi
+stop_vault
+cp "$W/b.orig" "$FB"
+
+echo "== 6. Attack: modify one encrypted byte"
+flip_byte "$FA" 1120
+verify_fails "modified data byte"
+if start_vault; then
+  if cat "$MNT/a.txt" >/dev/null 2>&1; then bad "modified file was accepted by the vault"; else ok "vault refused to open the modified file"; fi
+  if grep -q "signature verification failed" "$LOG"; then ok "vault logged the signature failure"; else bad "no signature message in log"; fi
+else
+  bad "remount failed"
+fi
+stop_vault
+cp "$W/a.orig" "$FA"
+
+echo "== 7. Attack: modify a byte inside the signature"
+SZ=$(stat -c %s "$FA")
+flip_byte "$FA" $((SZ - 10))
+verify_fails "modified signature byte"
+cp "$W/a.orig" "$FA"
+
+echo "== 8. Attack: swap in another valid file (a.txt.qv copied over b.txt.qv)"
+cp "$FA" "$FB"
+verify_fails "swapped file"
+if start_vault; then
+  if cat "$MNT/b.txt" >/dev/null 2>&1; then bad "swapped file was accepted"; else ok "vault refused the swapped file"; fi
+else
+  bad "remount failed"
+fi
+stop_vault
+cp "$W/b.orig" "$FB"
+
+echo "== 9. Attack: strip the signature"
+truncate -s 1140 "$FA"
+verify_fails "stripped signature"
+cp "$W/a.orig" "$FA"
+
+echo "== 10. After restoring the originals everything verifies again"
+if "$BIN" verify "$KEYS" "$DATA" >/dev/null; then ok "restored files verify"; else bad "restored files fail verification"; fi
+
+finish
