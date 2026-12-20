@@ -1,0 +1,68 @@
+# Week 4: Memory security and a polished CLI with a master password
+
+## What was added
+
+- `c_demo/qv_secure.c/.h`: the memory-security and password layer of the C engine.
+  - `qv_lock_memory` / `qv_unlock_memory` (`mlock` / `munlock`) keep key material in RAM so it can never be swapped to disk.
+  - `qv_wipe` (`explicit_bzero`) clears secrets in a way the compiler cannot optimise away.
+  - `qv_disable_core_dumps` sets the core-dump size limit to zero so a crash cannot write keys to disk.
+  - `qv_read_password` reads a password without echo, using `read(2)` so no stdio buffer keeps a copy.
+  - `qv_key_wrap` / `qv_key_unwrap` protect a secret key with a password: scrypt (N=32768, r=8, p=1, about 32 MiB of memory per guess) derives an AES-256 key, and AES-256-GCM encrypts and authenticates the key.
+- `c_demo/secure_demo.c`: standalone demo of password protection, `mlock` and `explicit_bzero`.
+- `quantumvault/src/secure.rs`: safe Rust wrappers. `SecretBuf` is a fixed-size buffer that is `mlock`ed when created and wiped with `explicit_bzero` before it is released.
+- `quantumvault/src/ffi.rs`, `sign.rs` (updated): newly generated secret keys are created directly in locked memory.
+- `quantumvault/src/vaultfs.rs` (updated): the encryption and signing keys held by the running vault are `SecretBuf`s.
+- `quantumvault/src/main.rs` (rewritten): a clean CLI with `init`, `mount`, `unmount`, `verify`, `status` and `change-password`. The Week 2 and 3 commands (`keygen`, three-argument `mount`, two-argument `verify`) are kept so the earlier test scripts still run.
+- `quantumvault/build.rs` (updated): also compiles `qv_secure.c`.
+
+## Vault layout
+
+    <vault>/
+      keys/
+        pk.bin        ML-KEM-768 public key (not secret)
+        sig_pk.bin    ML-DSA-65 verification key (not secret)
+        sk.qvk        ML-KEM-768 secret key, protected by the master password
+        sig_sk.qvk    ML-DSA-65 signing key, protected by the master password
+      data/
+        <name>.qv     encrypted and signed files (format as in Week 3)
+
+Protected key file format:
+
+    [ "QVK1" | salt (16 B) | nonce (12 B) | GCM tag (16 B) | encrypted secret key ]
+
+The magic bytes and salt are authenticated, so any change to the file or a wrong password makes unlocking fail.
+
+## Using it
+
+    cd quantumvault
+    ./target/release/quantumvault init ~/myvault            # asks for a master password twice
+    ./target/release/quantumvault mount ~/myvault ~/mnt     # asks for the password, then mounts
+    # work in ~/mnt, then, from another terminal:
+    ./target/release/quantumvault unmount ~/mnt             # unmounts; keys are wiped from memory
+    ./target/release/quantumvault verify ~/myvault          # offline integrity check, no password needed
+    ./target/release/quantumvault status ~/myvault
+    ./target/release/quantumvault change-password ~/myvault
+
+## Build and test
+
+    bash scripts/09_run_secure_demo.sh   # C demo: password protection, mlock, explicit_bzero
+    bash scripts/05_build_week2.sh       # unit tests (including secure.rs) + release build
+    bash scripts/10_test_week4.sh        # automated vault checks for Week 4
+
+`10_test_week4.sh` supplies passwords through the `QV_PASSWORD` and `QV_NEW_PASSWORD` environment variables so it can run unattended. Do not use environment variables for real passwords, because the same user can read them from `/proc`.
+
+If the checks report that memory could not be locked, raise the limit for the current shell with `ulimit -l` (or ask for a larger `memlock` limit in `/etc/security/limits.conf`).
+
+## Design notes
+
+- The secret keys exist in plaintext only inside the running vault process, in locked memory, and are wiped when the vault is unmounted. On disk they are always encrypted.
+- scrypt is memory-hard like Argon2, so password guessing is expensive for an attacker. It was chosen because it is available directly in OpenSSL, which the project already links. Argon2id would be a drop-in alternative.
+- A wrong password is detected by the AES-GCM authentication tag of the key file. No password hash is stored separately.
+- `change-password` re-wraps both keys and replaces both key files together, so the keys are never left with two different passwords.
+
+## Known limitations
+
+- Decrypted file contents are wiped when a file is closed, but they are not `mlock`ed while a file is open, so they could be swapped out in that time. Encrypted swap, or no swap, closes this gap.
+- Password input from the environment (`QV_PASSWORD`) is meant for tests only.
+- The signature scheme still trusts a single signing key, and an attacker who can roll back the whole data folder to an older copy can restore older, validly signed files.
+- The namespace is flat, file names are visible, and each file is encrypted as one piece held in RAM while open.
